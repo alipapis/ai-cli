@@ -1,0 +1,2295 @@
+#!/usr/bin/env python3
+"""
+ai_web.py - Local Multi-Provider Web UI (pure Python stdlib, zero pip/Node).
+Uses the same 4 free providers & env keys as ai_cli.py.
+Binds strictly to 127.0.0.1 (local only). Chat history stays in RAM.
+"""
+import base64
+import json
+import os
+from urllib.parse import urlparse
+import re
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HOST = "127.0.0.1"
+PORT = int(os.getenv("AI_WEB_PORT", "8765"))
+MAX_HISTORY = 16
+
+BASE_SYSTEM = (
+    "Kamu adalah asisten AI yang membantu, ringkas, akurat, dan objektif. "
+    "Jawab dalam bahasa Indonesia kecuali diminta lain. "
+    "Gunakan Markdown rapi (heading, bullet, tabel jika relevan, dan blok kode dengan nama bahasa). "
+    "Jika diminta menggambar flowchart atau diagram, gunakan blok kode ```mermaid yang valid, "
+    "bungkus teks label node yang memuat tanda baca/spasi khusus dengan tanda kutip ganda "
+    "(contoh: A[\"Proses (1)\"]), dan JANGAN menyisipkan warna/gaya manual seperti "
+    "`style`, `classDef`, `linkStyle`, atau `%%{init:...}%%` karena tema web akan mengatur warnanya otomatis. "
+    "Jika tidak yakin atau butuh data terbaru, katakan secara jujur."
+)
+
+PROVIDERS = {
+    "Groq": {
+        "name": "Groq",
+        "key_env": "GROQ_API_KEY",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "chat_models": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+        "code_models": ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"],
+        "native_gemini": False,
+        "reset_note": "07:00 WIB (00:00 UTC)",
+    },
+    "Gemini": {
+        "name": "Gemini",
+        "key_env": "GEMINI_API_KEY",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models",
+        "chat_models": ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
+        "code_models": ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
+        "native_gemini": True,
+        "reset_note": "~15:00 WIB (00:00 PT)",
+    },
+    "Zai": {
+        "name": "Zai",
+        "key_env": "ZAI_API_KEY",
+        "url": "https://api.z.ai/api/paas/v4/chat/completions",
+        "chat_models": ["glm-4.7-flash", "glm-4.5-flash"],
+        "code_models": ["glm-4.7-flash", "glm-4.5-flash"],
+        "native_gemini": False,
+        "reset_note": "Tanpa reset harian",
+    },
+    "OpenRouter": {
+        "name": "OpenRouter",
+        "key_env": "OPENROUTER_API_KEY",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "chat_models": [
+            "openrouter/free",
+            "nvidia/nemotron-3.5-super-v1:free",
+            "recursive/flint-v1.1:free",
+        ],
+        "code_models": [
+            "particle-ai/particle-1:free",
+            "recursive/flint-v1.1:free",
+            "openrouter/free",
+        ],
+        "native_gemini": False,
+        "reset_note": "07:00 WIB (00:00 UTC)",
+    },
+}
+
+CHAT_ORDER = ["Groq", "Gemini", "Zai", "OpenRouter"]
+CODE_ORDER = ["Gemini", "Zai", "Groq", "OpenRouter"]
+
+# Pure RAM metrics (no microSD writes)
+LATENCY = {k: {"avg": None, "n": 0, "last": None} for k in PROVIDERS}
+QUOTA_CACHE = {"Groq": None, "OpenRouter": None}
+
+
+def record_latency(name: str, elapsed: float):
+    st = LATENCY[name]
+    st["last"] = elapsed
+    st["n"] += 1
+    st["avg"] = elapsed if st["avg"] is None else (0.7 * st["avg"] + 0.3 * elapsed)
+
+
+def fetch_openrouter_quota(api_key: str):
+    if not api_key:
+        return None
+    req = urllib.request.Request(
+        "https://openrouter.ai/api/v1/key",
+        headers={"Authorization": f"Bearer {api_key}"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            data = json.loads(resp.read().decode("utf-8")).get("data") or {}
+        limit = data.get("limit")
+        remaining = data.get("limit_remaining")
+        usage = data.get("usage")
+        is_free = data.get("is_free_tier")
+        if remaining is not None and limit is not None:
+            txt = f"sisa {remaining}/{limit}"
+        elif usage is not None:
+            txt = f"terpakai {usage} (free tier)" if is_free else f"terpakai {usage}"
+        else:
+            txt = "tier gratis aktif" if is_free else "aktif"
+        QUOTA_CACHE["OpenRouter"] = txt
+        return txt
+    except Exception:
+        return QUOTA_CACHE["OpenRouter"]
+
+
+def build_status_payload(live: bool = False):
+    if live:
+        or_key = os.getenv(PROVIDERS["OpenRouter"]["key_env"], "").strip()
+        if or_key:
+            fetch_openrouter_quota(or_key)
+
+    items = []
+    active_count = 0
+    for name in CHAT_ORDER:
+        prov = PROVIDERS[name]
+        active = bool(os.getenv(prov["key_env"], "").strip())
+        if active:
+            active_count += 1
+        st = LATENCY[name]
+        if name == "Groq":
+            quota = QUOTA_CACHE["Groq"] or (
+                "menunggu header request" if active else "-"
+            )
+        elif name == "OpenRouter":
+            quota = QUOTA_CACHE["OpenRouter"] or (
+                "klik Segarkan untuk cek" if active else "-"
+            )
+        elif name == "Gemini":
+            quota = f"{st['n']} req sesi ini (lokal)" if active else "-"
+        else:
+            quota = "gratis (batas konkuren)" if active else "-"
+
+        items.append({
+            "name": name,
+            "active": active,
+            "avg": st["avg"],
+            "last": st["last"],
+            "n": st["n"],
+            "chat_models": prov["chat_models"],
+            "code_models": prov["code_models"],
+            "quota": quota,
+            "reset": prov["reset_note"],
+        })
+    return {
+        "providers": items,
+        "active_count": active_count,
+        "total_count": len(CHAT_ORDER),
+    }
+
+
+def build_system(focus: str) -> str:
+    f = (focus or "").strip()
+    if not f:
+        return BASE_SYSTEM
+    if f.lower() == "auto":
+        return BASE_SYSTEM + (
+            "\n\n[MODE FOKUS OTOMATIS AKTIF]\n"
+            "1. Identifikasi bidang ilmu paling relevan dari pertanyaan/file.\n"
+            "2. Awali jawaban dengan satu baris: **[Fokus otomatis: <bidang>]**.\n"
+            "3. Fokuskan analisis menggunakan kerangka bidang tersebut.\n"
+            "4. Jika benar-benar butuh ilmu pendukung lain, beri tanda "
+            "**[Perluasan bidang: <nama> — alasan singkat]**."
+        )
+    return BASE_SYSTEM + (
+        f"\n\n[MODE FOKUS AKTIF: {f}]\n"
+        f"1. Prioritaskan jawaban dalam ruang lingkup: {f}.\n"
+        "2. Jika benar-benar butuh ilmu lain, beri tanda "
+        "**[Perluasan bidang: <nama> — alasan singkat]**."
+    )
+
+
+def ordered_providers(route: str):
+    if route in PROVIDERS:
+        return [route]
+    if route == "code":
+        return CODE_ORDER[:]
+
+    def key(name):
+        avg = LATENCY[name]["avg"]
+        return (0, avg) if avg is not None else (1, CHAT_ORDER.index(name))
+
+    return sorted(CHAT_ORDER, key=key)
+
+
+def split_think_tag(text: str):
+    m = re.search(r"<think>(.*?)</think>", text, re.S)
+    if not m:
+        return text, ""
+    think = m.group(1).strip()
+    clean = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+    return clean, think
+
+
+def call_openai_compat(prov: dict, model: str, api_key: str, messages: list, attachment):
+    payload_msgs = []
+    for i, msg in enumerate(messages):
+        is_last_user = (i == len(messages) - 1 and msg["role"] == "user")
+        if is_last_user and attachment and attachment.get("kind") == "image":
+            url = f"data:{attachment['mime']};base64,{attachment['data']}"
+            payload_msgs.append({
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": msg["content"]},
+                    {"type": "image_url", "image_url": {"url": url}},
+                ],
+            })
+        else:
+            payload_msgs.append({"role": msg["role"], "content": msg["content"]})
+
+    body = json.dumps({"model": model, "messages": payload_msgs}).encode("utf-8")
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    if prov["name"] == "OpenRouter":
+        headers["HTTP-Referer"] = "http://127.0.0.1"
+        headers["X-Title"] = "ai-hub-lokal"
+
+    req = urllib.request.Request(prov["url"], data=body, headers=headers, method="POST")
+    t0 = time.monotonic()
+    with urllib.request.urlopen(req, timeout=180) as resp:
+        raw_headers = resp.headers
+        data = json.loads(resp.read().decode("utf-8"))
+    elapsed = time.monotonic() - t0
+
+    if prov["name"] == "Groq":
+        rem_r = raw_headers.get("x-ratelimit-remaining-requests")
+        lim_r = raw_headers.get("x-ratelimit-limit-requests")
+        rem_t = raw_headers.get("x-ratelimit-remaining-tokens")
+        lim_t = raw_headers.get("x-ratelimit-limit-tokens")
+        parts = []
+        if rem_r and lim_r:
+            parts.append(f"sisa {rem_r}/{lim_r} req")
+        if rem_t and lim_t:
+            parts.append(f"{rem_t}/{lim_t} tpm")
+        if parts:
+            QUOTA_CACHE["Groq"] = " | ".join(parts)
+
+    msg = data["choices"][0]["message"]
+    content = msg.get("content") or ""
+    reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""
+    if not reasoning:
+        content, reasoning = split_think_tag(content)
+    return content, reasoning, elapsed
+
+
+def call_gemini_native(prov: dict, model: str, api_key: str, messages: list, attachment):
+    sys_parts = []
+    contents = []
+    for i, msg in enumerate(messages):
+        if msg["role"] == "system":
+            sys_parts.append({"text": msg["content"]})
+            continue
+        role = "model" if msg["role"] == "assistant" else "user"
+        parts = [{"text": msg["content"]}]
+        is_last_user = (i == len(messages) - 1 and msg["role"] == "user")
+        if is_last_user and attachment and attachment.get("kind") in ("image", "binary"):
+            parts.append({
+                "inline_data": {
+                    "mime_type": attachment["mime"],
+                    "data": attachment["data"],
+                }
+            })
+        contents.append({"role": role, "parts": parts})
+
+    payload = {
+        "contents": contents,
+        "safetySettings": [
+            {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_ONLY_HIGH"},
+            {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_ONLY_HIGH"},
+            {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_ONLY_HIGH"},
+            {"category": "HARM_CATEGORY_CIVIC_INTEGRITY", "threshold": "BLOCK_ONLY_HIGH"},
+            {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_MEDIUM_AND_ABOVE"},
+        ],
+    }
+    if sys_parts:
+        payload["system_instruction"] = {"parts": sys_parts}
+
+    url = f"{prov['url']}/{model}:generateContent"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "x-goog-api-key": api_key,
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    t0 = time.monotonic()
+    with urllib.request.urlopen(req, timeout=180) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    elapsed = time.monotonic() - t0
+
+    cands = data.get("candidates") or []
+    if not cands:
+        raise RuntimeError(f"Gemini tidak mengembalikan kandidat: {str(data)[:240]}")
+    parts = (cands[0].get("content") or {}).get("parts") or []
+    texts, thoughts = [], []
+    for p in parts:
+        if p.get("thought"):
+            thoughts.append(p.get("text", ""))
+        elif "text" in p:
+            texts.append(p["text"])
+    return "".join(texts).strip(), "\n".join(thoughts).strip(), elapsed
+
+
+def dispatch_chat(route: str, messages: list, focus: str, attachment):
+    mode = "code" if route == "code" else "chat"
+    order = ordered_providers(route)
+    if attachment and attachment.get("kind") in ("image", "binary") and route not in PROVIDERS:
+        order = ["Gemini"] + (["OpenRouter"] if attachment["kind"] == "image" else [])
+
+    full_msgs = [{"role": "system", "content": build_system(focus)}] + messages[-MAX_HISTORY:]
+    errors = []
+
+    for name in order:
+        prov = PROVIDERS[name]
+        api_key = os.getenv(prov["key_env"], "").strip()
+        if not api_key:
+            errors.append(f"{name}: key belum diset")
+            continue
+        if attachment and attachment.get("kind") == "binary" and name != "Gemini":
+            errors.append(f"{name}: tidak dukung lampiran PDF/biner")
+            continue
+        if attachment and attachment.get("kind") == "image" and name in ("Groq", "Zai"):
+            errors.append(f"{name}: model teks tidak dukung gambar")
+            continue
+        models = prov["code_models"] if mode == "code" else prov["chat_models"]
+        for model in models:
+            try:
+                if prov["native_gemini"]:
+                    reply, reasoning, elapsed = call_gemini_native(
+                        prov, model, api_key, full_msgs, attachment
+                    )
+                else:
+                    reply, reasoning, elapsed = call_openai_compat(
+                        prov, model, api_key, full_msgs, attachment
+                    )
+                record_latency(name, elapsed)
+                return {
+                    "provider": name,
+                    "model": model,
+                    "reply": reply,
+                    "reasoning": reasoning,
+                    "elapsed": round(elapsed, 2),
+                }
+            except urllib.error.HTTPError as e:
+                detail = e.read().decode("utf-8", errors="replace")[:200]
+                errors.append(f"{name}/{model} HTTP {e.code}: {detail}")
+            except Exception as e:
+                errors.append(f"{name}/{model}: {e}")
+    raise RuntimeError(" | ".join(errors) or "Tidak ada provider aktif.")
+
+
+def _normalize_cloud_url(url: str) -> str:
+    url = (url or "").strip()
+    m = re.search(r"drive\.google\.com/file/d/([a-zA-Z0-9_-]+)", url)
+    if m:
+        return f"https://drive.google.com/uc?export=download&id={m.group(1)}"
+    m = re.search(r"drive\.google\.com/open\?id=([a-zA-Z0-9_-]+)", url)
+    if m:
+        return f"https://drive.google.com/uc?export=download&id={m.group(1)}"
+    m = re.search(r"docs\.google\.com/document/d/([a-zA-Z0-9_-]+)", url)
+    if m:
+        return f"https://docs.google.com/document/d/{m.group(1)}/export?format=txt"
+    m = re.search(r"docs\.google\.com/spreadsheets/d/([a-zA-Z0-9_-]+)", url)
+    if m:
+        return f"https://docs.google.com/spreadsheets/d/{m.group(1)}/export?format=csv"
+    m = re.search(r"github\.com/([^/]+/[^/]+)/blob/(.+)", url)
+    if m:
+        return f"https://raw.githubusercontent.com/{m.group(1)}/{m.group(2)}"
+    return url
+
+
+def fetch_cloud_url(raw_url: str):
+    url = _normalize_cloud_url(raw_url)
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("URL tidak valid. Harus diawali http:// atau https://")
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "ai-hub-lokal/1.0"},
+        method="GET",
+    )
+    max_bytes = 6 * 1024 * 1024  # 6 MB cap in RAM
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        ctype = (resp.headers.get("Content-Type") or "application/octet-stream").split(";")[0].strip().lower()
+        data = resp.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError("File dari URL terlalu besar (maks 6 MB).")
+    name = os.path.basename(parsed.path.rstrip("/")) or "file_cloud"
+    if ctype.startswith("text/") or ctype in ("application/json", "application/xml", "application/javascript"):
+        text = data.decode("utf-8", errors="replace")
+        if ctype == "text/html":
+            text = re.sub(r"<(script|style)[\s\S]*?</\1>", " ", text, flags=re.I)
+            text = re.sub(r"<[^>]+>", " ", text)
+            text = re.sub(r"\s+", " ", text).strip()
+            name = name if name.endswith(".txt") else (name + ".txt")
+        if len(text) > 120000:
+            text = text[:120000] + "\n...[dipotong agar hemat RAM]"
+        return {"kind": "text", "name": name, "text": text, "url": raw_url}
+    if ctype.startswith("image/") or ctype == "application/pdf":
+        kind = "image" if ctype.startswith("image/") else "binary"
+        return {
+            "kind": kind,
+            "name": name,
+            "mime": ctype,
+            "data": base64.b64encode(data).decode("ascii"),
+            "url": raw_url,
+        }
+    raise ValueError(f"Tipe file tidak didukung ({ctype}). Gunakan tautan publik teks, gambar, PDF, atau Google Docs/Sheets publik.")
+
+
+HTML_PAGE = r"""<!doctype html>
+<html lang="id" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Hub Lokal</title>
+<style>
+  :root,
+  html[data-theme="dark"] {
+    --bg: #1b1815;
+    --sidebar: #221e1a;
+    --surface: #28231e;
+    --surface-hover: #322c26;
+    --border: #3a332b;
+    --text: #e8e0d5;
+    --muted: #a69c90;
+    --accent: #d8a96c;
+    --accent-soft: rgba(216,169,108,.14);
+    --accent-ink: #1b1815;
+    --ok: #8ab88f;
+    --ok-soft: rgba(138,184,143,.14);
+    --err: #e08275;
+    --err-soft: rgba(224,130,117,.12);
+    --code-bg: #161310;
+    --diagram-bg: #201c18;
+    --grain: rgba(255,238,214,.022);
+    --grain2: rgba(0,0,0,.04);
+    --shadow: 0 18px 50px rgba(0,0,0,.45);
+    --logo-bg: #1b1815;
+    --logo-line: #6d6154;
+    --logo-core: #e8e0d5;
+  }
+  html[data-theme="light"] {
+    --bg: #f5efe4;
+    --sidebar: #ece3d3;
+    --surface: #e7ddcb;
+    --surface-hover: #ddd1bc;
+    --border: #d0c3ad;
+    --text: #2c241e;
+    --muted: #6c5f52;
+    --accent: #9f5a2c;
+    --accent-soft: rgba(159,90,44,.12);
+    --accent-ink: #f8f3eb;
+    --ok: #3e6b46;
+    --ok-soft: rgba(62,107,70,.12);
+    --err: #a43d32;
+    --err-soft: rgba(164,61,50,.10);
+    --code-bg: #ede5d6;
+    --diagram-bg: #f9f5ec;
+    --grain: rgba(102,78,50,.028);
+    --grain2: rgba(255,255,255,.04);
+    --shadow: 0 18px 46px rgba(44,36,30,.18);
+    --logo-bg: #f5efe4;
+    --logo-line: #8f7f6c;
+    --logo-core: #2c241e;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    background-color: var(--bg);
+    background-image:
+      radial-gradient(var(--grain) 1px, transparent 0),
+      radial-gradient(var(--grain2) 1px, transparent 0);
+    background-size: 26px 26px;
+    background-position: 0 0, 13px 13px;
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    font-size: 15px;
+    line-height: 1.65;
+    transition: background-color .2s ease, color .2s ease;
+  }
+  body { display: flex; overflow: hidden; }
+  aside {
+    width: 264px; flex-shrink: 0; background: var(--sidebar);
+    display: flex; flex-direction: column; padding: 14px 12px;
+    border-right: 1px solid var(--border);
+    min-height: 0;
+  }
+  aside.hidden { display: none; }
+  .brand {
+    display: flex; align-items: center; gap: 10px;
+    padding: 6px 8px 14px; font-weight: 600; font-size: 16px; letter-spacing: -.01em;
+  }
+  .logo-mark { width: 24px; height: 24px; flex-shrink: 0; display: block; }
+  .empty-logo { width: 46px; height: 46px; margin: 0 auto 14px; display: block; }
+  .new-btn {
+    display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%;
+    padding: 9px 14px; border-radius: 999px; border: 1px solid var(--border);
+    background: var(--bg); color: var(--text); font-size: 13.5px; font-weight: 500;
+    cursor: pointer; transition: background .15s, border-color .15s;
+  }
+  .new-btn:hover { background: var(--surface-hover); border-color: var(--accent); }
+  .status-btn {
+    display: flex; align-items: center; justify-content: space-between; width: 100%;
+    margin-top: 10px; padding: 8px 12px; border-radius: 12px;
+    border: 1px solid var(--border); background: transparent;
+    color: var(--text); font-size: 13px; cursor: pointer;
+    transition: background .15s, border-color .15s;
+  }
+  .status-btn:hover { background: var(--surface-hover); border-color: var(--accent); }
+  .status-left { display: flex; align-items: center; gap: 8px; }
+  .dot-ok { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); display: inline-block; }
+  .dot-off { width: 8px; height: 8px; border-radius: 50%; background: var(--err); display: inline-block; }
+  .status-pill {
+    font-size: 11px; color: var(--muted); background: var(--surface);
+    padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border);
+  }
+  .sec-label {
+    font-size: 11px; letter-spacing: .06em; text-transform: uppercase;
+    color: var(--muted); padding: 16px 8px 6px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .focus-input {
+    width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 10px; padding: 7px 10px; font-size: 13px; outline: none;
+  }
+  .focus-input:focus { border-color: var(--accent); }
+  .focus-pills { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+  .pill-btn {
+    background: transparent; color: var(--muted); border: 1px solid var(--border);
+    border-radius: 999px; padding: 3px 9px; font-size: 11.5px; cursor: pointer;
+  }
+  .pill-btn.active, .pill-btn:hover {
+    color: var(--text); border-color: var(--accent); background: var(--accent-soft);
+  }
+  .tab-list {
+    flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 4px;
+    margin-top: 2px; padding-right: 2px; min-height: 60px;
+  }
+  .tab-empty { font-size: 12px; color: var(--muted); padding: 6px 8px; font-style: italic; }
+  .tab-item {
+    display: flex; align-items: center; gap: 6px; padding: 7px 9px;
+    border-radius: 10px; font-size: 13px; color: var(--muted);
+    cursor: pointer; border: 1px solid transparent;
+    transition: background .12s, color .12s, border-color .12s;
+  }
+  .tab-item:hover { background: var(--surface-hover); color: var(--text); }
+  .tab-item.active {
+    background: var(--accent-soft); color: var(--text);
+    border-color: rgba(216,169,108,.35);
+  }
+  html[data-theme="light"] .tab-item.active { border-color: rgba(159,90,44,.32); }
+  .tab-title {
+    flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .tab-close {
+    background: none; border: none; color: var(--muted); cursor: pointer;
+    font-size: 14px; line-height: 1; padding: 0 3px; border-radius: 5px;
+    opacity: .65;
+  }
+  .tab-close:hover { opacity: 1; color: var(--err); background: var(--err-soft); }
+  .side-foot {
+    margin-top: 10px; font-size: 11.5px; color: var(--muted);
+    padding: 10px 8px 2px; border-top: 1px solid var(--border);
+  }
+  main { flex: 1; display: flex; flex-direction: column; min-width: 0; height: 100%; }
+  header {
+    height: 52px; flex-shrink: 0; display: flex; align-items: center;
+    justify-content: space-between; padding: 0 16px;
+    border-bottom: 1px solid rgba(128,110,90,.14);
+  }
+  .head-left, .head-right { display: flex; align-items: center; gap: 8px; }
+  .icon-btn {
+    background: transparent; border: none; color: var(--text); cursor: pointer;
+    width: 34px; height: 34px; border-radius: 50%; font-size: 17px;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .icon-btn:hover { background: var(--surface-hover); }
+  .theme-btn {
+    background: var(--surface); border: 1px solid var(--border); color: var(--text);
+    border-radius: 999px; padding: 4px 11px; font-size: 12px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .theme-btn:hover { border-color: var(--accent); background: var(--surface-hover); }
+  .head-title { font-size: 13.5px; color: var(--muted); }
+  #chat { flex: 1; overflow-y: auto; padding: 20px 18px 26px; scroll-behavior: smooth; }
+  .wrap { max-width: 780px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
+  .empty { text-align: center; margin-top: 16vh; color: var(--muted); }
+  .empty h1 { font-size: 27px; font-weight: 500; color: var(--text); margin-bottom: 8px; }
+  .msg-user { display: flex; justify-content: flex-end; }
+  .bubble {
+    max-width: 82%; background: var(--surface); border: 1px solid var(--border);
+    padding: 11px 16px; border-radius: 20px 20px 6px 20px;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .msg-ai { display: flex; flex-direction: column; gap: 8px; }
+  .ai-body {
+    word-break: break-word;
+    line-height: 1.72;
+    font-size: 15.2px;
+  }
+  .ai-body h1, .ai-body h2, .ai-body h3 { margin: 16px 0 8px; font-weight: 600; line-height: 1.35; }
+  .ai-body h1 { font-size: 1.35em; }
+  .ai-body h2 { font-size: 1.18em; }
+  .ai-body h3 { font-size: 1.04em; color: var(--accent); }
+  .ai-body p { margin: 9px 0; }
+  .ai-body ul, .ai-body ol { margin: 8px 0 8px 22px; }
+  .ai-body li { margin: 4px 0; }
+  .ai-body hr { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
+  .ai-body code {
+    background: var(--surface); padding: 1px 6px; border-radius: 6px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.89em;
+  }
+  .table-wrap { overflow-x: auto; margin: 12px 0; }
+  .ai-body table, .status-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  .ai-body th, .ai-body td, .status-table th, .status-table td {
+    text-align: left; padding: 9px 11px; border-bottom: 1px solid var(--border); vertical-align: top;
+  }
+  .ai-body th, .status-table th { color: var(--text); font-weight: 600; background: var(--surface); }
+  .code-box { margin: 12px 0; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--code-bg); }
+  .code-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 6px 12px; background: var(--surface); font-size: 12px;
+    color: var(--muted); border-bottom: 1px solid var(--border);
+  }
+  .code-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .mini-btn {
+    background: transparent; color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 2px 9px; font-size: 11px; cursor: pointer;
+  }
+  .mini-btn:hover { background: var(--surface-hover); border-color: var(--accent); }
+  .code-box pre { padding: 12px 14px; overflow: auto; max-height: 460px; overscroll-behavior: contain; font-size: 13px; line-height: 1.5; }
+  .code-box pre code { background: none; padding: 0; font-size: inherit; }
+  .mermaid-box { margin: 12px 0; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--code-bg); }
+  .mermaid-canvas {
+    padding: 18px 14px; overflow-x: auto; display: flex; justify-content: center;
+    background: var(--diagram-bg); min-height: 84px; align-items: center;
+  }
+  .mermaid-canvas svg { max-width: 100%; height: auto; }
+  .mermaid-status { font-size: 12px; color: var(--muted); }
+  .mermaid-err {
+    font-size: 12px; color: var(--err); padding: 8px 14px;
+    background: var(--err-soft); border-top: 1px solid var(--border);
+  }
+  .mermaid-raw {
+    padding: 12px 14px; overflow-x: auto; font-size: 13px; line-height: 1.5;
+    display: none; border-top: 1px solid var(--border);
+  }
+  .mermaid-raw code { background: none; padding: 0; font-size: inherit; }
+  .mermaid-box.show-code .mermaid-raw { display: block; }
+  .mermaid-box.show-code .mermaid-canvas { display: none; }
+  details.think { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 6px 12px; font-size: 13px; color: var(--muted); }
+  details.think summary { cursor: pointer; user-select: none; color: var(--accent); }
+  details.think pre { white-space: pre-wrap; margin-top: 8px; font-family: inherit; }
+  .meta { font-size: 12px; color: var(--muted); display: flex; gap: 10px; align-items: center; }
+  .err-box {
+    color: var(--err); background: var(--err-soft); border: 1px solid var(--border);
+    padding: 10px 14px; border-radius: 12px; font-size: 13px;
+  }
+  .dots span { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); margin-right: 4px; animation: blink 1.2s infinite; }
+  .dots span:nth-child(2) { animation-delay: .2s; }
+  .dots span:nth-child(3) { animation-delay: .4s; }
+  @keyframes blink { 0%,80%,100% { opacity: .25; } 40% { opacity: 1; } }
+  footer { padding: 8px 16px 14px; flex-shrink: 0; }
+  .composer-wrap { max-width: 780px; margin: 0 auto; }
+  .file-chip {
+    display: inline-flex; align-items: center; gap: 8px; margin-bottom: 8px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 999px;
+    padding: 4px 12px; font-size: 12px; color: var(--accent);
+  }
+  .file-chip button { background: none; border: none; color: var(--muted); cursor: pointer; font-size: 14px; }
+  .composer {
+    display: flex; align-items: flex-end; gap: 8px; background: var(--surface);
+    border: 1px solid var(--border); border-radius: 28px; padding: 8px 12px;
+  }
+  .composer:focus-within { border-color: var(--accent); }
+  textarea {
+    flex: 1; background: transparent; border: none; color: var(--text); outline: none;
+    resize: none; max-height: 180px; font: inherit; line-height: 1.45; padding: 6px 4px;
+  }
+  select.route {
+    background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 999px; padding: 5px 10px; font-size: 12px; outline: none;
+    cursor: pointer; margin-bottom: 2px;
+  }
+  .send-btn {
+    width: 34px; height: 34px; border-radius: 50%; border: none;
+    background: var(--accent); color: var(--accent-ink); cursor: pointer;
+    font-weight: 700; font-size: 16px; flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .send-btn:disabled { opacity: .35; cursor: not-allowed; }
+  .disclaimer { text-align: center; font-size: 11px; color: var(--muted); margin-top: 8px; }
+  .modal-backdrop {
+    position: fixed; inset: 0; z-index: 40;
+    background: rgba(10,8,6,.55); backdrop-filter: blur(2px);
+    display: none; align-items: center; justify-content: center; padding: 16px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    width: min(820px, 100%); max-height: 86vh; overflow-y: auto;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 16px;
+    box-shadow: var(--shadow); padding: 18px 20px;
+  }
+  .modal-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding-bottom: 12px; border-bottom: 1px solid var(--border); margin-bottom: 14px;
+  }
+  .modal-head h2 { font-size: 16px; font-weight: 600; }
+  .modal-actions { display: flex; gap: 8px; align-items: center; }
+  .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+  .badge.ok { color: var(--ok); background: var(--ok-soft); }
+  .badge.off { color: var(--err); background: var(--err-soft); }
+  .model-tag {
+    display: inline-block; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px; background: var(--surface); border: 1px solid var(--border);
+    padding: 1px 6px; border-radius: 6px; margin: 1px 2px 1px 0;
+  }
+  .modal-note { font-size: 12px; color: var(--muted); margin-top: 12px; }
+  .msg-user { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+  .user-actions { display: flex; gap: 4px; align-items: center; opacity: .72; transition: opacity .15s; }
+  .msg-user:hover .user-actions { opacity: 1; }
+  .act-btn {
+    background: transparent; border: 1px solid transparent; color: var(--muted);
+    border-radius: 8px; padding: 3px 8px; font-size: 11.5px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px; line-height: 1.2;
+  }
+  .act-btn:hover { color: var(--text); background: var(--surface); border-color: var(--border); }
+  .act-btn svg { width: 13px; height: 13px; display: block; flex-shrink: 0; }
+  .ai-actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 2px; }
+  .edit-box {
+    width: min(640px, 92%); background: var(--surface); border: 1px solid var(--accent);
+    border-radius: 16px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .edit-box textarea {
+    width: 100%; min-height: 76px; max-height: 240px; resize: vertical;
+    background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 10px; padding: 8px 10px; font: inherit; font-size: 14.5px; line-height: 1.5; outline: none;
+  }
+  .edit-box textarea:focus { border-color: var(--accent); }
+  .edit-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .btn-primary {
+    background: var(--accent); color: var(--accent-ink); border: none;
+    border-radius: 999px; padding: 5px 14px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  }
+  .btn-primary:hover { filter: brightness(1.06); }
+  .btn-danger {
+    background: var(--err); color: #1b1815; border: none;
+    border-radius: 999px; padding: 5px 14px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  }
+  .btn-ghost {
+    background: transparent; color: var(--text); border: 1px solid var(--border);
+    border-radius: 999px; padding: 5px 13px; font-size: 12.5px; cursor: pointer;
+  }
+  .btn-ghost:hover { background: var(--surface-hover); }
+  .send-btn.stop-mode { background: var(--err); color: #1b1815; font-size: 13px; }
+  .err-card {
+    color: var(--text); background: var(--err-soft); border: 1px solid rgba(224,130,117,.38);
+    padding: 12px 14px; border-radius: 14px; font-size: 13.5px; display: flex; flex-direction: column; gap: 7px;
+  }
+  .err-title { color: var(--err); font-weight: 600; font-size: 13.5px; }
+  .err-sol { color: var(--text); font-size: 13px; }
+  .err-sol strong { color: var(--accent); font-weight: 600; }
+  .err-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
+  .err-raw { font-size: 11.5px; color: var(--muted); }
+  .err-raw summary { cursor: pointer; }
+  .err-raw pre {
+    white-space: pre-wrap; word-break: break-word; margin-top: 6px;
+    background: var(--code-bg); padding: 8px 10px; border-radius: 8px;
+    border: 1px solid var(--border); max-height: 150px; overflow-y: auto;
+  }
+  .cancel-note {
+    font-size: 12.5px; color: var(--muted); font-style: italic;
+    padding: 6px 12px; border-left: 2px solid var(--border);
+  }
+  .viewer-modal { width: min(1040px, 96vw); height: min(86vh, 860px); display: flex; flex-direction: column; }
+  .viewer-body {
+    flex: 1; overflow: auto; background: var(--diagram-bg);
+    border: 1px solid var(--border); border-radius: 12px; padding: 16px;
+  }
+  .viewer-body pre { font-size: 13.5px; line-height: 1.55; white-space: pre; margin: 0; }
+  .viewer-body svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+  .confirm-modal { width: min(410px, 94vw); }
+  .confirm-msg { font-size: 14px; color: var(--text); margin: 4px 0 16px; line-height: 1.55; }
+  .confirm-btns { display: flex; justify-content: flex-end; gap: 8px; }
+  .close-x {
+    background: transparent; border: 1px solid var(--border); color: var(--text);
+    width: 30px; height: 30px; border-radius: 50%; font-size: 18px; line-height: 1;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .close-x:hover { background: var(--err-soft); color: var(--err); border-color: var(--err); }
+  .attach-wrap { position: relative; display: flex; align-items: center; }
+  .attach-btn {
+    transition: transform .22s cubic-bezier(.22,1,.36,1), background .15s, border-color .15s, color .15s;
+    border: 1px solid transparent;
+  }
+  .attach-btn.open {
+    transform: rotate(45deg);
+    background: var(--surface-hover);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .attach-menu {
+    position: absolute;
+    bottom: calc(100% + 12px);
+    left: 0;
+    min-width: 230px;
+    background: var(--sidebar);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    box-shadow: var(--shadow);
+    padding: 6px;
+    z-index: 35;
+    transform-origin: bottom left;
+    opacity: 0;
+    transform: translateY(8px) scale(.94);
+    pointer-events: none;
+    transition: opacity .18s ease, transform .22s cubic-bezier(.22,1,.36,1);
+  }
+  .attach-menu.open {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+  }
+  .menu-item {
+    width: 100%; display: flex; align-items: center; gap: 11px;
+    padding: 10px 12px; border-radius: 11px; border: none;
+    background: transparent; color: var(--text); font: inherit; font-size: 13.5px;
+    cursor: pointer; text-align: left;
+    transition: background .14s, transform .14s, color .14s;
+  }
+  .menu-item:hover { background: var(--surface-hover); transform: translateX(2px); }
+  .menu-item svg { width: 17px; height: 17px; flex-shrink: 0; color: var(--accent); }
+  .menu-sub { display: block; font-size: 11px; color: var(--muted); line-height: 1.25; margin-top: 1px; }
+  .menu-sep { height: 1px; background: var(--border); margin: 5px 8px; }
+  .cloud-input {
+    width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 10px; padding: 9px 11px; font: inherit; font-size: 13.5px; outline: none;
+  }
+  .cloud-input:focus { border-color: var(--accent); }
+  .cloud-err { font-size: 12.5px; color: var(--err); margin-top: 8px; min-height: 18px; }
+  .modal-backdrop.open .modal { animation: modalPop .2s cubic-bezier(.22,1,.36,1); }
+  @keyframes modalPop {
+    from { opacity: 0; transform: translateY(8px) scale(.97); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .msg-user, .msg-ai { animation: msgFade .2s ease; }
+  @keyframes msgFade {
+    from { opacity: 0; transform: translateY(5px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .pill-btn, .theme-btn, .send-btn, .new-btn, .status-btn, .act-btn, .mini-btn {
+    transition: background .15s, border-color .15s, color .15s, transform .14s;
+  }
+  .send-btn:active, .pill-btn:active, .theme-btn:active { transform: scale(.94); }
+  .chat-stage { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  .jump-btn {
+    position: absolute; left: 50%; z-index: 15;
+    width: 34px; height: 34px; border-radius: 50%;
+    border: 1px solid var(--border); background: var(--sidebar); color: var(--text);
+    box-shadow: 0 8px 22px rgba(44,36,30,.18); cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+    opacity: 0; pointer-events: none;
+    transition: opacity .34s cubic-bezier(.22,1,.36,1), transform .38s cubic-bezier(.22,1,.36,1), border-color .18s ease, background .18s ease, color .18s ease;
+  }
+  html[data-theme="dark"] .jump-btn { box-shadow: 0 8px 22px rgba(0,0,0,.42); }
+  .jump-btn svg { width: 16px; height: 16px; display: block; }
+  .jump-btn.jump-up { top: 12px; transform: translate(-50%, -10px) scale(.88); }
+  .jump-btn.jump-down { bottom: 14px; transform: translate(-50%, 10px) scale(.88); }
+  .jump-btn.visible { opacity: .95; pointer-events: auto; transform: translate(-50%, 0) scale(1); }
+  .jump-btn:hover { background: var(--surface-hover); border-color: var(--accent); color: var(--accent); }
+  .jump-btn:active { transform: translate(-50%, 0) scale(.92); }
+
+  .code-icon-btn {
+    position: relative; background: transparent; color: var(--muted);
+    border: 1px solid transparent; border-radius: 7px;
+    width: 28px; height: 28px; padding: 0; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+    transition: background .14s, color .14s, border-color .14s;
+  }
+  .code-icon-btn svg { width: 14px; height: 14px; display: block; }
+  .code-icon-btn:hover { color: var(--text); background: var(--surface-hover); border-color: var(--border); }
+  .code-icon-btn.close-code:hover { color: var(--err); background: var(--err-soft); border-color: var(--err); }
+  .code-icon-btn.copied { color: var(--ok); border-color: var(--ok); background: var(--ok-soft); }
+  .code-icon-btn[data-tip]::after {
+    content: attr(data-tip);
+    position: absolute; bottom: calc(100% + 6px); left: 50%;
+    transform: translateX(-50%) translateY(3px);
+    background: var(--text); color: var(--bg);
+    font-size: 11px; font-weight: 500; white-space: nowrap;
+    padding: 3px 7px; border-radius: 6px;
+    opacity: 0; pointer-events: none; z-index: 30;
+    transition: opacity .12s ease, transform .12s ease;
+  }
+  .code-icon-btn[data-tip]:hover::after { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .code-box { overflow: visible; }
+  .code-box .code-head { border-radius: 11px 11px 0 0; }
+  .code-box pre { border-radius: 0 0 11px 11px; }
+  .code-file-card { display: none; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 14px; }
+  .code-file-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .code-file-left svg { width: 18px; height: 18px; color: var(--accent); flex-shrink: 0; }
+  .code-file-name { font-size: 13.5px; font-weight: 600; color: var(--text); }
+  .code-file-meta { font-size: 11.5px; color: var(--muted); }
+  .code-box.collapsed .code-head,
+  .code-box.collapsed pre { display: none; }
+  .code-box.collapsed .code-file-card { display: flex; }
+  @media (max-width: 720px) {
+    aside { position: fixed; z-index: 20; top: 0; bottom: 0; left: 0; }
+    .bubble { max-width: 92%; }
+    .head-focus { display: none; }
+  }
+</style>
+</head>
+<body>
+  <aside id="sidebar">
+    <div class="brand">
+      <svg class="logo-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+        <rect x="1" y="1" width="26" height="26" rx="7" fill="var(--logo-bg)" stroke="var(--border)" stroke-width="1.2"/>
+        <path d="M14 14L8 8M14 14L20 8M14 14L8 20M14 14L20 20" stroke="var(--logo-line)" stroke-width="1.4" stroke-linecap="round"/>
+        <circle cx="8" cy="8" r="2.2" fill="var(--ok)"/>
+        <circle cx="20" cy="8" r="2.2" fill="var(--accent)"/>
+        <circle cx="8" cy="20" r="2.2" fill="var(--accent)"/>
+        <circle cx="20" cy="20" r="2.2" fill="var(--muted)"/>
+        <circle cx="14" cy="14" r="3.4" fill="var(--logo-core)"/>
+        <circle cx="14" cy="14" r="1.4" fill="var(--logo-bg)"/>
+      </svg>
+      AI Hub Lokal
+    </div>
+
+    <button class="new-btn" id="newChat">＋ Percakapan baru</button>
+
+    <button class="status-btn" id="openStatus" title="Lihat tabel spesifikasi & penggunaan API">
+      <span class="status-left">
+        <span class="dot-ok" id="statusDot"></span>
+        <span>Status API</span>
+      </span>
+      <span class="status-pill" id="statusSummary">memuat...</span>
+    </button>
+
+    <div class="sec-label">Fokus Bidang</div>
+    <input id="focusInput" class="focus-input" placeholder="cth: ekonomi + matematika">
+    <div class="focus-pills">
+      <button class="pill-btn active" data-focus="">Bebas</button>
+      <button class="pill-btn" data-focus="auto">Auto</button>
+      <button class="pill-btn" data-focus="ekonomi + matematika">Ekonomi+Math</button>
+      <button class="pill-btn" data-focus="pemrograman">Coding</button>
+    </div>
+
+    <div class="sec-label">
+      <span>Percakapan</span>
+      <span id="tabCount" style="font-size:10.5px;">0</span>
+    </div>
+    <div class="tab-list" id="tabList">
+      <div class="tab-empty">Tab muncul otomatis saat chat dimulai.</div>
+    </div>
+
+    <div class="side-foot">Berjalan lokal (127.0.0.1). Semua tab &amp; riwayat hanya di RAM, aman untuk microSD.</div>
+  </aside>
+
+  <main>
+    <header>
+      <div class="head-left">
+        <button class="icon-btn" id="toggleSide" title="Sidebar">☰</button>
+        <span class="head-title" id="statusLine">Siap</span>
+      </div>
+      <div class="head-right">
+        <span class="head-title head-focus" id="focusBadge"></span>
+        <button class="theme-btn" id="themeToggle" title="Ganti mode tampilan">☀ Mode Baca</button>
+      </div>
+    </header>
+
+    <div class="chat-stage">
+      <button class="jump-btn jump-up" id="jumpUpBtn" title="Ke awal perintah ini / sebelumnya" aria-label="Lompat ke atas">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+      </button>
+      <button class="jump-btn jump-down" id="jumpDownBtn" title="Ke akhir jawaban ini / perintah berikutnya" aria-label="Lompat ke bawah">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
+      </button>
+      <section id="chat">
+      <div class="wrap" id="msgs">
+        <div class="empty" id="emptyState">
+          <svg class="empty-logo" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+            <rect x="1" y="1" width="26" height="26" rx="7" fill="var(--logo-bg)" stroke="var(--border)" stroke-width="1.2"/>
+            <path d="M14 14L8 8M14 14L20 8M14 14L8 20M14 14L20 20" stroke="var(--logo-line)" stroke-width="1.4" stroke-linecap="round"/>
+            <circle cx="8" cy="8" r="2.2" fill="var(--ok)"/>
+            <circle cx="20" cy="8" r="2.2" fill="var(--accent)"/>
+            <circle cx="8" cy="20" r="2.2" fill="var(--accent)"/>
+            <circle cx="20" cy="20" r="2.2" fill="var(--muted)"/>
+            <circle cx="14" cy="14" r="3.4" fill="var(--logo-core)"/>
+            <circle cx="14" cy="14" r="1.4" fill="var(--logo-bg)"/>
+          </svg>
+          <h1>Halo, mau bahas apa?</h1>
+          <p>Pilih Auto, Code, atau kunci provider di kotak bawah.</p>
+        </div>
+      </div>
+      </section>
+    </div>
+
+    <footer>
+      <div class="composer-wrap">
+        <div id="fileChip" class="file-chip" style="display:none">
+          <span id="fileName"></span>
+          <button id="clearFile" title="Hapus file">×</button>
+        </div>
+        <div class="composer">
+          <input type="file" id="fileInput" hidden>
+          <div class="attach-wrap" id="attachWrap">
+            <button class="icon-btn attach-btn" id="attachBtn" title="Tambahkan file" aria-expanded="false">＋</button>
+            <div class="attach-menu" id="attachMenu" role="menu">
+              <button class="menu-item" id="menuUploadLocal" role="menuitem">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                <span>Upload file<span class="menu-sub">Perangkat lokal (foto, PDF, kode, teks)</span></span>
+              </button>
+              <div class="menu-sep"></div>
+              <button class="menu-item" id="menuUploadCloud" role="menuitem">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
+                <span>Upload dari Cloud<span class="menu-sub">Tautan publik Drive, Docs, GitHub, URL</span></span>
+              </button>
+            </div>
+          </div>
+          <textarea id="input" rows="1" placeholder="Tulis pesan... (Enter kirim, Shift+Enter baris baru)"></textarea>
+          <select id="routeSelect" class="route" title="Mode / Provider">
+            <option value="chat">Auto (Cepat)</option>
+            <option value="code">Code (Kualitas)</option>
+            <option value="Gemini">Gemini</option>
+            <option value="Groq">Groq</option>
+            <option value="Zai">Z.ai</option>
+            <option value="OpenRouter">OpenRouter</option>
+          </select>
+          <button class="send-btn" id="sendBtn" title="Kirim">↑</button>
+        </div>
+        <div class="disclaimer">Multi-provider gratis lokal · API key tetap di ~/.bashrc</div>
+      </div>
+    </footer>
+  </main>
+
+  <div class="modal-backdrop" id="statusModal" aria-hidden="true">
+    <div class="modal" role="dialog" aria-labelledby="statusModalTitle">
+      <div class="modal-head">
+        <h2 id="statusModalTitle">Status &amp; Spesifikasi API (RAM)</h2>
+        <div class="modal-actions">
+          <button class="mini-btn" id="refreshStatusBtn">Segarkan Kuota</button>
+          <button class="mini-btn" id="closeStatusBtn">Tutup</button>
+        </div>
+      </div>
+      <div class="table-wrap" style="margin:0">
+        <table class="status-table">
+          <thead>
+            <tr>
+              <th>Provider</th>
+              <th>Key</th>
+              <th>Model Chat / Code</th>
+              <th>Latensi (EMA)</th>
+              <th>Penggunaan / Kuota</th>
+              <th>Reset</th>
+            </tr>
+          </thead>
+          <tbody id="statusTableBody">
+            <tr><td colspan="6" style="color:var(--muted)">Memuat data...</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="modal-note">
+        Data latensi dan jumlah request dihitung di RAM selama server berjalan. Kuota Groq diambil otomatis dari header respons saat chat; kuota OpenRouter dicek langsung saat tombol <strong>Segarkan Kuota</strong> ditekan.
+      </p>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="stopModal" aria-hidden="true">
+    <div class="modal confirm-modal" role="dialog" aria-labelledby="stopModalTitle">
+      <div class="modal-head">
+        <h2 id="stopModalTitle">Batalkan perintah?</h2>
+        <button class="close-x" id="stopCloseX" title="Tutup">×</button>
+      </div>
+      <p class="confirm-msg">Perintah ini masih sedang diproses oleh AI. Apakah kamu yakin ingin membatalkannya?</p>
+      <div class="confirm-btns">
+        <button class="btn-ghost" id="stopKeepBtn">Lanjut proses</button>
+        <button class="btn-danger" id="stopConfirmBtn">Ya, batalkan</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="viewerModal" aria-hidden="true">
+    <div class="modal viewer-modal" role="dialog" aria-labelledby="viewerTitle">
+      <div class="modal-head">
+        <h2 id="viewerTitle">Tampilan Penuh</h2>
+        <div class="modal-actions">
+          <button class="mini-btn" id="viewerCopyBtn">Salin</button>
+          <button class="mini-btn" id="viewerDlBtn">Download</button>
+          <button class="close-x" id="viewerCloseBtn" title="Tutup (Esc)">×</button>
+        </div>
+      </div>
+      <div class="viewer-body" id="viewerBody"></div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="cloudModal" aria-hidden="true">
+    <div class="modal confirm-modal" role="dialog" aria-labelledby="cloudModalTitle" style="width:min(480px,94vw)">
+      <div class="modal-head">
+        <h2 id="cloudModalTitle">Upload dari Cloud / URL</h2>
+        <button class="close-x" id="cloudCloseX" title="Tutup">×</button>
+      </div>
+      <p style="font-size:13px;color:var(--muted);margin-bottom:10px;line-height:1.5">
+        Tempel tautan publik (Google Drive, Docs/Sheets, GitHub, atau URL langsung ke gambar/PDF/teks). File diambil langsung ke RAM tanpa menulis ke microSD.
+      </p>
+      <input type="url" id="cloudUrlInput" class="cloud-input" placeholder="https://drive.google.com/file/d/... atau https://...">
+      <div class="cloud-err" id="cloudErr"></div>
+      <div class="confirm-btns" style="margin-top:8px">
+        <button class="btn-ghost" id="cloudCancelBtn">Batal</button>
+        <button class="btn-primary" id="cloudFetchBtn">Ambil File</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+const rootEl = document.documentElement;
+const msgsEl = document.getElementById("msgs");
+const chatEl = document.getElementById("chat");
+const emptyEl = document.getElementById("emptyState");
+const inputEl = document.getElementById("input");
+const sendBtn = document.getElementById("sendBtn");
+const routeSel = document.getElementById("routeSelect");
+const focusInput = document.getElementById("focusInput");
+const focusBadge = document.getElementById("focusBadge");
+const statusLine = document.getElementById("statusLine");
+const statusDot = document.getElementById("statusDot");
+const statusSummary = document.getElementById("statusSummary");
+const statusModal = document.getElementById("statusModal");
+const statusTableBody = document.getElementById("statusTableBody");
+const tabListEl = document.getElementById("tabList");
+const tabCountEl = document.getElementById("tabCount");
+const sidebar = document.getElementById("sidebar");
+const fileInput = document.getElementById("fileInput");
+const fileChip = document.getElementById("fileChip");
+const fileNameEl = document.getElementById("fileName");
+const themeToggle = document.getElementById("themeToggle");
+
+const stopModal = document.getElementById("stopModal");
+const viewerModal = document.getElementById("viewerModal");
+const viewerTitle = document.getElementById("viewerTitle");
+const viewerBody = document.getElementById("viewerBody");
+const viewerCopyBtn = document.getElementById("viewerCopyBtn");
+const viewerDlBtn = document.getElementById("viewerDlBtn");
+
+const ICON_COPY = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+const ICON_EDIT = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+const ICON_DL = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
+const ICON_SHARE = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.6" y1="13.5" x2="15.4" y2="17.5"/><line x1="15.4" y1="6.5" x2="8.6" y2="10.5"/></svg>`;
+const ICON_EXPAND = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
+const ICON_CLOSE = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
+const ICON_CHECK = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+const ICON_CODE_FILE = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`;
+
+// Pure RAM state
+let sessions = [];
+let activeId = null;
+let sessionSeq = 1;
+let attachment = null;
+let codeStore = [];
+let aiStore = [];
+let currentTheme = "dark"; // Default: Mode Gelap Hangat
+let isSending = false;
+let activeAbort = null;
+let viewerIdx = null;
+let viewerIsSvg = false;
+
+if (window.innerWidth <= 720) sidebar.classList.add("hidden");
+document.getElementById("toggleSide").onclick = () => sidebar.classList.toggle("hidden");
+const attachWrap = document.getElementById("attachWrap");
+const attachBtn = document.getElementById("attachBtn");
+const attachMenu = document.getElementById("attachMenu");
+const cloudModal = document.getElementById("cloudModal");
+const cloudUrlInput = document.getElementById("cloudUrlInput");
+const cloudErr = document.getElementById("cloudErr");
+const cloudFetchBtn = document.getElementById("cloudFetchBtn");
+
+function toggleAttachMenu(force) {
+  const open = typeof force === "boolean" ? force : !attachMenu.classList.contains("open");
+  attachMenu.classList.toggle("open", open);
+  attachBtn.classList.toggle("open", open);
+  attachBtn.setAttribute("aria-expanded", String(open));
+}
+attachBtn.onclick = (e) => { e.stopPropagation(); toggleAttachMenu(); };
+document.addEventListener("click", (e) => {
+  if (!attachWrap.contains(e.target)) toggleAttachMenu(false);
+});
+document.getElementById("menuUploadLocal").onclick = () => {
+  toggleAttachMenu(false);
+  fileInput.click();
+};
+function openCloudModal() {
+  toggleAttachMenu(false);
+  cloudErr.textContent = "";
+  cloudModal.classList.add("open");
+  cloudModal.setAttribute("aria-hidden", "false");
+  setTimeout(() => cloudUrlInput.focus(), 60);
+}
+function closeCloudModal() {
+  cloudModal.classList.remove("open");
+  cloudModal.setAttribute("aria-hidden", "true");
+}
+document.getElementById("menuUploadCloud").onclick = openCloudModal;
+document.getElementById("cloudCloseX").onclick = closeCloudModal;
+document.getElementById("cloudCancelBtn").onclick = closeCloudModal;
+cloudModal.onclick = (e) => { if (e.target === cloudModal) closeCloudModal(); };
+cloudUrlInput.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); fetchCloudFile(); } };
+cloudFetchBtn.onclick = fetchCloudFile;
+
+async function fetchCloudFile() {
+  const url = cloudUrlInput.value.trim();
+  if (!url) { cloudErr.textContent = "Masukkan URL terlebih dahulu."; return; }
+  cloudErr.textContent = "";
+  cloudFetchBtn.disabled = true;
+  cloudFetchBtn.textContent = "Mengambil...";
+  try {
+    const r = await fetch("/api/fetch_url", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "Gagal mengambil file dari URL.");
+    attachment = d;
+    fileNameEl.textContent = `${d.kind === "image" ? "🖼" : "☁"} ${d.name}`;
+    fileChip.style.display = "inline-flex";
+    cloudUrlInput.value = "";
+    closeCloudModal();
+  } catch (err) {
+    cloudErr.textContent = err.message + " Pastikan tautan bersifat publik.";
+  } finally {
+    cloudFetchBtn.disabled = false;
+    cloudFetchBtn.textContent = "Ambil File";
+  }
+}
+document.getElementById("clearFile").onclick = () => {
+  attachment = null; fileInput.value = ""; fileChip.style.display = "none";
+};
+
+function setSendBtnState(loading) {
+  isSending = loading;
+  if (loading) {
+    sendBtn.classList.add("stop-mode");
+    sendBtn.textContent = "■";
+    sendBtn.title = "Hentikan perintah";
+  } else {
+    sendBtn.classList.remove("stop-mode");
+    sendBtn.textContent = "↑";
+    sendBtn.title = "Kirim";
+  }
+}
+
+// Theme toggle (Warm Dark <-> Warm Paper Light)
+function applyTheme(theme) {
+  currentTheme = theme === "light" ? "light" : "dark";
+  rootEl.setAttribute("data-theme", currentTheme);
+  themeToggle.textContent = currentTheme === "dark" ? "☀ Mode Baca" : "☾ Mode Gelap";
+  if (window.mermaid) {
+    window.mermaid.initialize(getMermaidConfig());
+    renderMermaidIn(msgsEl);
+  }
+}
+themeToggle.onclick = () => applyTheme(currentTheme === "dark" ? "light" : "dark");
+
+function getMermaidConfig() {
+  if (currentTheme === "light") {
+    return {
+      startOnLoad: false,
+      theme: "base",
+      securityLevel: "strict",
+      themeVariables: {
+        background: "#f9f5ec",
+        primaryColor: "#eee4d1",
+        primaryTextColor: "#2c241e",
+        primaryBorderColor: "#9f5a2c",
+        secondaryColor: "#e6dac4",
+        secondaryTextColor: "#2c241e",
+        secondaryBorderColor: "#7e6b54",
+        tertiaryColor: "#f3ece0",
+        tertiaryTextColor: "#2c241e",
+        tertiaryBorderColor: "#8c7a64",
+        lineColor: "#6c5f52",
+        textColor: "#2c241e",
+        mainBkg: "#eee4d1",
+        nodeBorder: "#9f5a2c",
+        clusterBkg: "#efe7d8",
+        clusterBorder: "#b8a78f",
+        edgeLabelBackground: "#f5efe4",
+        fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif",
+      },
+    };
+  }
+  return {
+    startOnLoad: false,
+    theme: "base",
+    securityLevel: "strict",
+    themeVariables: {
+      background: "#201c18",
+      primaryColor: "#2d2721",
+      primaryTextColor: "#e8e0d5",
+      primaryBorderColor: "#d8a96c",
+      secondaryColor: "#352e27",
+      secondaryTextColor: "#e8e0d5",
+      secondaryBorderColor: "#8ab88f",
+      tertiaryColor: "#25201b",
+      tertiaryTextColor: "#e8e0d5",
+      tertiaryBorderColor: "#a69c90",
+      lineColor: "#b8ab9c",
+      textColor: "#e8e0d5",
+      mainBkg: "#2d2721",
+      nodeBorder: "#d8a96c",
+      clusterBkg: "#241f1b",
+      clusterBorder: "#594f43",
+      edgeLabelBackground: "#201c18",
+      fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif",
+    },
+  };
+}
+
+function stripMermaidStyles(code) {
+  const cleaned = String(code || "")
+    .replace(/%%\{[\s\S]*?\}%%/g, "")
+    .split(/\r?\n/)
+    .filter(ln => {
+      const t = ln.trim();
+      if (/^(style|classDef|linkStyle)\s+/i.test(t)) return false;
+      if (/^class\s+[^\s]+\s+[^\s]+/i.test(t)) return false;
+      return true;
+    })
+    .join("\n")
+    .trim();
+  return cleaned || String(code || "").trim();
+}
+
+// Diagnose API errors clearly in Indonesian
+function diagnoseError(rawMsg) {
+  const m = String(rawMsg || "");
+  const low = m.toLowerCase();
+  if (low.includes("503") || low.includes("unavailable") || low.includes("high demand") || low.includes("overloaded") || low.includes("1305")) {
+    return {
+      title: "Server AI sedang padat (HTTP 503 / Overload)",
+      reason: "Model yang dipilih sedang menerima terlalu banyak permintaan secara bersamaan. Ini bersifat sementara di sisi provider.",
+      solution: "Tunggu beberapa detik lalu klik <strong>Coba lagi</strong>, atau klik <strong>Coba dengan Auto</strong> agar sistem otomatis berpindah ke API lain yang tersedia.",
+    };
+  }
+  if (low.includes("429") || low.includes("rate limit") || low.includes("quota") || low.includes("too many requests")) {
+    return {
+      title: "Batas kuota / permintaan tercapai (HTTP 429)",
+      reason: "Jatah request per menit atau per hari pada provider ini sementara sudah habis.",
+      solution: "Gunakan tombol <strong>Coba dengan Auto</strong> untuk pindah provider, atau cek sisa kuota lewat menu <strong>Status API</strong> di sidebar.",
+    };
+  }
+  if (low.includes("401") || low.includes("403") || low.includes("invalid api key") || low.includes("unauthorized") || low.includes("api_key_invalid")) {
+    return {
+      title: "API key tidak valid atau ditolak (HTTP 401/403)",
+      reason: "Kunci API di <code>~/.bashrc</code> salah ketik, sudah dicabut, atau belum punya izin untuk model tersebut.",
+      solution: "Periksa ulang API key provider terkait di <code>~/.bashrc</code> lalu jalankan <code>source ~/.bashrc && aiweb</code>.",
+    };
+  }
+  if (low.includes("402") || low.includes("insufficient") || low.includes("balance")) {
+    return {
+      title: "Saldo akun API tidak mencukupi (HTTP 402)",
+      reason: "Provider meminta saldo berbayar atau kredit gratis akun sudah habis.",
+      solution: "Ganti ke provider gratis lain lewat <strong>Coba dengan Auto</strong>.",
+    };
+  }
+  if (low.includes("key belum diset")) {
+    return {
+      title: "API key belum terpasang",
+      reason: "Variabel environment untuk provider yang dipilih belum terbaca oleh server lokal.",
+      solution: "Pastikan key sudah disimpan di <code>~/.bashrc</code>, jalankan <code>source ~/.bashrc</code>, lalu restart <code>aiweb</code>.",
+    };
+  }
+  if (low.includes("timeout") || low.includes("timed out") || low.includes("failed to fetch") || low.includes("network")) {
+    return {
+      title: "Koneksi terputus atau waktu tunggu habis",
+      reason: "Server AI terlalu lama merespons atau jaringan internet sedang tidak stabil.",
+      solution: "Pastikan koneksi internet aktif lalu klik <strong>Coba lagi</strong>, atau pilih provider yang lebih cepat (mis. Groq) lewat <strong>Coba dengan Auto</strong>.",
+    };
+  }
+  if (low.includes("tidak dukung")) {
+    return {
+      title: "Lampiran tidak didukung oleh provider ini",
+      reason: "Provider yang dikunci saat ini tidak bisa membaca gambar atau file PDF/biner.",
+      solution: "Ganti dropdown ke <strong>Gemini</strong> atau <strong>Auto (Cepat)</strong> untuk memproses lampiran tersebut.",
+    };
+  }
+  return {
+    title: "Permintaan gagal diproses",
+    reason: "Terjadi gangguan tak terduga saat menghubungi API provider.",
+    solution: "Klik <strong>Coba lagi</strong> atau <strong>Coba dengan Auto</strong>. Buka detail teknis di bawah jika ingin melihat pesan asli dari server.",
+  };
+}
+
+function buildErrorCard(item) {
+  const info = diagnoseError(item.message);
+  const canAuto = item.routeUsed && item.routeUsed !== "chat";
+  return `<div class="err-card">` +
+    `<div class="err-title">${info.title}</div>` +
+    `<div>${info.reason}</div>` +
+    `<div class="err-sol"><strong>Solusi:</strong> ${info.solution}</div>` +
+    `<div class="err-actions">` +
+      `<button class="mini-btn" onclick="retryLastError(false)">Coba lagi</button>` +
+      (canAuto ? `<button class="mini-btn" onclick="retryLastError(true)">Coba dengan Auto</button>` : "") +
+    `</div>` +
+    `<details class="err-raw"><summary>Detail teknis</summary><pre>${esc(item.message)}</pre></details>` +
+  `</div>`;
+}
+
+window.retryLastError = (useAuto) => {
+  if (isSending) return;
+  const s = getActiveSession();
+  if (!s || !s.items.length) return;
+  const last = s.items[s.items.length - 1];
+  if (last.type !== "err" && last.type !== "cancel") return;
+  const retryText = last.retryText || "";
+  const retrySend = last.retrySend || retryText;
+  const retryAtt = last.retryAtt || null;
+  if (!retrySend) return;
+  s.items.pop();
+  if (useAuto) {
+    routeSel.value = "chat";
+    s.route = "chat";
+  }
+  renderActiveSession();
+  executeChatRequest(s, retryText, retrySend, retryAtt, true);
+};
+
+// Conversation tabs (RAM only)
+function getActiveSession() {
+  return sessions.find(s => s.id === activeId) || null;
+}
+function createSession(title) {
+  const s = {
+    id: "s" + (sessionSeq++),
+    title: title || "Percakapan baru",
+    history: [],
+    items: [],
+    focus: focusInput.value.trim(),
+    route: routeSel.value,
+  };
+  sessions.unshift(s);
+  activeId = s.id;
+  renderTabs();
+  return s;
+}
+function shortenTitle(txt) {
+  const clean = String(txt || "").replace(/\s+/g, " ").trim();
+  if (!clean) return "Percakapan baru";
+  return clean.length > 28 ? clean.slice(0, 27) + "…" : clean;
+}
+function renderTabs() {
+  tabCountEl.textContent = String(sessions.length);
+  if (!sessions.length) {
+    tabListEl.innerHTML = `<div class="tab-empty">Tab muncul otomatis saat chat dimulai.</div>`;
+    return;
+  }
+  tabListEl.innerHTML = sessions.map(s => {
+    const cls = s.id === activeId ? "tab-item active" : "tab-item";
+    return `<div class="${cls}" data-sid="${s.id}" title="${esc(s.title)}">` +
+      `<span class="tab-title">${esc(s.title)}</span>` +
+      `<button class="tab-close" data-del="${s.id}" title="Tutup tab">×</button>` +
+      `</div>`;
+  }).join("");
+  tabListEl.querySelectorAll(".tab-item").forEach(el => {
+    el.onclick = (e) => {
+      if (e.target.closest(".tab-close")) return;
+      switchSession(el.dataset.sid);
+    };
+  });
+  tabListEl.querySelectorAll(".tab-close").forEach(btn => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      deleteSession(btn.dataset.del);
+    };
+  });
+}
+function switchSession(id) {
+  const s = sessions.find(x => x.id === id);
+  if (!s) return;
+  activeId = s.id;
+  setFocus(s.focus || "", false);
+  routeSel.value = s.route || "chat";
+  renderTabs();
+  renderActiveSession();
+  statusLine.textContent = s.title;
+  if (window.innerWidth <= 720) sidebar.classList.add("hidden");
+}
+function deleteSession(id) {
+  const idx = sessions.findIndex(x => x.id === id);
+  if (idx === -1) return;
+  sessions.splice(idx, 1);
+  if (activeId === id) {
+    activeId = sessions.length ? sessions[0].id : null;
+  }
+  renderTabs();
+  renderActiveSession();
+  if (!activeId) statusLine.textContent = "Siap";
+}
+
+function buildUserEl(item, itemIdx) {
+  const uDiv = document.createElement("div");
+  uDiv.className = "msg-user";
+  uDiv.dataset.uidx = String(itemIdx);
+  uDiv.innerHTML =
+    `<div class="bubble">${esc(item.text)}</div>` +
+    `<div class="user-actions">` +
+      `<button class="act-btn" title="Salin perintah" onclick="copyUserMsg(${itemIdx}, this)">${ICON_COPY}<span>Salin</span></button>` +
+      `<button class="act-btn" title="Edit perintah" onclick="startInlineEdit(${itemIdx})">${ICON_EDIT}<span>Edit</span></button>` +
+    `</div>`;
+  return uDiv;
+}
+
+window.copyUserMsg = async (itemIdx, btn) => {
+  const s = getActiveSession(); if (!s || !s.items[itemIdx]) return;
+  try {
+    await navigator.clipboard.writeText(s.items[itemIdx].text);
+    const sp = btn.querySelector("span"); if (sp) { sp.textContent = "Tersalin"; setTimeout(() => sp.textContent = "Salin", 1400); }
+  } catch {}
+};
+
+window.startInlineEdit = (itemIdx) => {
+  if (isSending) { alert("Tunggu proses selesai atau batalkan dulu sebelum mengedit perintah."); return; }
+  const s = getActiveSession(); if (!s || !s.items[itemIdx]) return;
+  const uDiv = msgsEl.querySelector(`.msg-user[data-uidx="${itemIdx}"]`);
+  if (!uDiv) return;
+  const oldText = s.items[itemIdx].rawText || s.items[itemIdx].text;
+  uDiv.innerHTML =
+    `<div class="edit-box">` +
+      `<textarea id="editTa_${itemIdx}">${esc(oldText)}</textarea>` +
+      `<div class="edit-actions">` +
+        `<button class="btn-ghost" onclick="renderActiveSession()">Batal</button>` +
+        `<button class="btn-primary" onclick="submitInlineEdit(${itemIdx})">Simpan &amp; Kirim</button>` +
+      `</div>` +
+    `</div>`;
+  const ta = document.getElementById(`editTa_${itemIdx}`);
+  if (ta) {
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    ta.onkeydown = (e) => {
+      if (e.key === "Enter" && (e.ctrlKey || !e.shiftKey)) { e.preventDefault(); submitInlineEdit(itemIdx); }
+      if (e.key === "Escape") { renderActiveSession(); }
+    };
+  }
+};
+
+window.submitInlineEdit = (itemIdx) => {
+  const ta = document.getElementById(`editTa_${itemIdx}`);
+  if (!ta) return;
+  const newText = ta.value.trim();
+  if (!newText) return;
+  const s = getActiveSession(); if (!s || !s.items[itemIdx]) return;
+  const cutHist = typeof s.items[itemIdx].histIdx === "number" ? s.items[itemIdx].histIdx : s.history.length;
+  s.items = s.items.slice(0, itemIdx);
+  s.history = s.history.slice(0, cutHist);
+  if (itemIdx === 0) {
+    s.title = shortenTitle(newText);
+    renderTabs();
+  }
+  renderActiveSession();
+  executeChatRequest(s, newText, newText, null, false);
+};
+
+function renderActiveSession() {
+  codeStore = [];
+  aiStore = [];
+  msgsEl.innerHTML = "";
+  const s = getActiveSession();
+  if (!s || !s.items.length) {
+    msgsEl.appendChild(emptyEl);
+    emptyEl.style.display = "block";
+    return;
+  }
+  emptyEl.style.display = "none";
+  s.items.forEach((item, idx) => {
+    if (item.type === "user") {
+      msgsEl.appendChild(buildUserEl(item, idx));
+    } else if (item.type === "ai") {
+      const aDiv = document.createElement("div");
+      aDiv.className = "msg-ai";
+      aDiv.innerHTML = buildAiHtml(item);
+      msgsEl.appendChild(aDiv);
+    } else if (item.type === "err") {
+      const aDiv = document.createElement("div");
+      aDiv.className = "msg-ai";
+      aDiv.innerHTML = buildErrorCard(item);
+      msgsEl.appendChild(aDiv);
+    } else if (item.type === "cancel") {
+      const aDiv = document.createElement("div");
+      aDiv.className = "msg-ai";
+      aDiv.innerHTML = `<div class="cancel-note">Perintah dibatalkan oleh pengguna.</div>` +
+        `<div class="err-actions"><button class="mini-btn" onclick="retryLastError(false)">Kirim ulang</button></div>`;
+      msgsEl.appendChild(aDiv);
+    }
+  });
+  renderMermaidIn(msgsEl);
+  chatEl.scrollTop = chatEl.scrollHeight;
+  setTimeout(updateJumpButtons, 80);
+}
+
+function buildAiHtml(data) {
+  const aiIdx = aiStore.length;
+  aiStore.push({ reply: data.reply || "", provider: data.provider || "", model: data.model || "" });
+  let html = "";
+  if (data.reasoning) html += `<details class="think"><summary>Langkah berpikir</summary><pre>${esc(data.reasoning)}</pre></details>`;
+  html += `<div class="ai-body">${renderMd(data.reply)}</div>`;
+  html += `<div class="ai-actions">` +
+    `<button class="act-btn" title="Salin jawaban" onclick="copyAiMsg(${aiIdx}, this)">${ICON_COPY}<span>Salin</span></button>` +
+    `<button class="act-btn" title="Unduh sebagai Markdown" onclick="dlAiMsg(${aiIdx})">${ICON_DL}<span>Download</span></button>` +
+    `<button class="act-btn" title="Bagikan jawaban" onclick="shareAiMsg(${aiIdx}, this)">${ICON_SHARE}<span>Bagikan</span></button>` +
+    `<span class="meta" style="margin-left:auto"><span>${esc(data.provider)} · ${esc(data.model)}</span><span>${data.elapsed}s</span></span>` +
+  `</div>`;
+  return html;
+}
+
+window.copyAiMsg = async (idx, btn) => {
+  const item = aiStore[idx]; if (!item) return;
+  try {
+    await navigator.clipboard.writeText(item.reply);
+    const sp = btn.querySelector("span"); if (sp) { sp.textContent = "Tersalin"; setTimeout(() => sp.textContent = "Salin", 1400); }
+  } catch {}
+};
+window.dlAiMsg = (idx) => {
+  const item = aiStore[idx]; if (!item) return;
+  const blob = new Blob([item.reply], { type: "text/markdown;charset=utf-8" });
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `jawaban_${idx+1}.md`; a.click(); URL.revokeObjectURL(a.href);
+};
+window.shareAiMsg = async (idx, btn) => {
+  const item = aiStore[idx]; if (!item) return;
+  const sp = btn.querySelector("span");
+  if (navigator.share) {
+    try { await navigator.share({ title: "AI Hub Lokal", text: item.reply }); return; } catch {}
+  }
+  try {
+    await navigator.clipboard.writeText(item.reply);
+    if (sp) { sp.textContent = "Tersalin"; setTimeout(() => sp.textContent = "Bagikan", 1500); }
+  } catch {}
+};
+
+document.getElementById("newChat").onclick = () => {
+  if (isSending) { openStopModal(); return; }
+  activeId = null;
+  codeStore = [];
+  aiStore = [];
+  renderTabs();
+  renderActiveSession();
+  statusLine.textContent = "Percakapan baru";
+  inputEl.focus();
+};
+
+function setFocus(val, syncSession = true) {
+  focusInput.value = val;
+  focusBadge.textContent = val ? `Fokus: ${val}` : "";
+  document.querySelectorAll(".pill-btn").forEach(b => b.classList.toggle("active", b.dataset.focus === val));
+  if (syncSession) {
+    const s = getActiveSession();
+    if (s) s.focus = val;
+  }
+}
+focusInput.oninput = () => setFocus(focusInput.value.trim());
+document.querySelectorAll(".pill-btn").forEach(b => b.onclick = () => setFocus(b.dataset.focus));
+routeSel.onchange = () => {
+  const s = getActiveSession();
+  if (s) s.route = routeSel.value;
+};
+
+fileInput.onchange = () => {
+  const f = fileInput.files[0]; if (!f) return;
+  const isText = /^text\//.test(f.type) || /\.(py|js|ts|sh|md|txt|json|csv|html|css|pine|yaml|yml|sql)$/i.test(f.name);
+  const reader = new FileReader();
+  if (isText) {
+    if (f.size > 1024 * 1024) { alert("File teks maks 1 MB"); return; }
+    reader.onload = () => {
+      attachment = { kind: "text", name: f.name, text: reader.result };
+      fileNameEl.textContent = `📄 ${f.name}`; fileChip.style.display = "inline-flex";
+    };
+    reader.readAsText(f);
+  } else {
+    if (f.size > 18 * 1024 * 1024) { alert("File maks 18 MB"); return; }
+    reader.onload = () => {
+      const b64 = String(reader.result).split(",")[1];
+      const kind = f.type.startsWith("image/") ? "image" : "binary";
+      attachment = { kind, name: f.name, mime: f.type || "application/octet-stream", data: b64 };
+      fileNameEl.textContent = `${kind === "image" ? "🖼" : "📎"} ${f.name}`; fileChip.style.display = "inline-flex";
+    };
+    reader.readAsDataURL(f);
+  }
+};
+
+function esc(s) {
+  return String(s).replace(/[&<>"]/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;" }[c]));
+}
+function inlineMd(s) {
+  return s
+    .replace(/`([^`]+)`/g, (_, c) => `<code>${c}</code>`)
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+}
+function renderMd(raw) {
+  const blocks = [];
+  let text = String(raw || "").replace(/```([a-zA-Z0-9_+-]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
+    const idx = codeStore.length; const cleanLang = (lang || "text").trim();
+    codeStore.push({ lang: cleanLang, code });
+    const id = `@@CODE_${blocks.length}@@`;
+    if (cleanLang.toLowerCase() === "mermaid") {
+      blocks.push(
+        `<div class="mermaid-box" data-mid="${idx}">` +
+        `<div class="code-head"><span>diagram · mermaid</span>` +
+        `<div class="code-actions">` +
+        `<button class="mini-btn" onclick="toggleMermaid(${idx}, this)">Kode</button>` +
+        `<button class="mini-btn" onclick="openViewer(${idx}, true)">Penuh</button>` +
+        `<button class="mini-btn" onclick="copyCode(${idx}, this)">Salin</button>` +
+        `<button class="mini-btn" onclick="dlMermaidSvg(${idx})">SVG</button>` +
+        `<button class="mini-btn" onclick="dlCode(${idx})">.mmd</button>` +
+        `</div></div>` +
+        `<div class="mermaid-canvas"><span class="mermaid-status">Merender diagram...</span></div>` +
+        `<pre class="mermaid-raw"><code>${esc(code)}</code></pre>` +
+        `</div>`
+      );
+    } else {
+      const lineCount = String(code || "").split(/\r?\n/).length;
+      blocks.push(
+        `<div class="code-box" data-cid="${idx}">` +
+        `<div class="code-head"><span>${esc(cleanLang)}</span>` +
+        `<div class="code-actions">` +
+        `<button class="code-icon-btn" data-tip="Salin" aria-label="Salin" onclick="copyCode(${idx}, this)">${ICON_COPY}</button>` +
+        `<button class="code-icon-btn" data-tip="Download" aria-label="Download" onclick="dlCode(${idx})">${ICON_DL}</button>` +
+        `<button class="code-icon-btn" data-tip="Layar penuh" aria-label="Layar penuh" onclick="openViewer(${idx}, false)">${ICON_EXPAND}</button>` +
+        `<button class="code-icon-btn close-code" data-tip="Ciutkan jadi file" aria-label="Ciutkan" onclick="toggleCodeCard(${idx}, true)">${ICON_CLOSE}</button>` +
+        `</div></div>` +
+        `<pre><code>${esc(code)}</code></pre>` +
+        `<div class="code-file-card">` +
+        `<div class="code-file-left">${ICON_CODE_FILE}<div><div class="code-file-name">${esc(cleanLang)}</div><div class="code-file-meta">${lineCount} baris · klik Buka untuk melihat</div></div></div>` +
+        `<button class="btn-primary" style="padding:5px 14px;font-size:12px" onclick="toggleCodeCard(${idx}, false)">Buka</button>` +
+        `</div>` +
+        `</div>`
+      );
+    }
+    return `\n${id}\n`;
+  });
+  const lines = esc(text).split("\n");
+  let out = [], i = 0;
+  while (i < lines.length) {
+    const ln = lines[i];
+    if (/^@@CODE_\d+@@$/.test(ln.trim())) { out.push(blocks[parseInt(ln.match(/\d+/)[0], 10)]); i++; continue; }
+    if (/^---+$/.test(ln.trim())) { out.push("<hr>"); i++; continue; }
+    const hm = ln.match(/^(#{1,3})\s+(.*)$/);
+    if (hm) { out.push(`<h${hm[1].length}>${inlineMd(hm[2])}</h${hm[1].length}>`); i++; continue; }
+    if (ln.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:|-]+\|[\s:|-]*$/.test(lines[i+1])) {
+      const parseRow = r => r.trim().replace(/^\||\|$/g, "").split("|").map(c => inlineMd(c.trim()));
+      const head = parseRow(ln); i += 2; let rows = [];
+      while (i < lines.length && lines[i].includes("|") && lines[i].trim() !== "") { rows.push(parseRow(lines[i])); i++; }
+      out.push(`<div class="table-wrap"><table><thead><tr>${head.map(c=>`<th>${c}</th>`).join("")}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
+      continue;
+    }
+    if (/^\s*[-*]\s+/.test(ln)) {
+      let items = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) { items.push(`<li>${inlineMd(lines[i].replace(/^\s*[-*]\s+/, ""))}</li>`); i++; }
+      out.push(`<ul>${items.join("")}</ul>`); continue;
+    }
+    if (/^\s*\d+\.\s+/.test(ln)) {
+      let items = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) { items.push(`<li>${inlineMd(lines[i].replace(/^\s*\d+\.\s+/, ""))}</li>`); i++; }
+      out.push(`<ol>${items.join("")}</ol>`); continue;
+    }
+    if (ln.trim() === "") { i++; continue; }
+    out.push(`<p>${inlineMd(ln)}</p>`); i++;
+  }
+  return out.join("");
+}
+
+window.copyCode = async (idx, btn) => {
+  const isIcon = btn.classList.contains("code-icon-btn");
+  try {
+    await navigator.clipboard.writeText(codeStore[idx].code);
+    if (isIcon) {
+      const oldTip = btn.getAttribute("data-tip") || "Salin";
+      btn.classList.add("copied");
+      btn.setAttribute("data-tip", "Tersalin");
+      btn.innerHTML = ICON_CHECK;
+      setTimeout(() => {
+        btn.classList.remove("copied");
+        btn.setAttribute("data-tip", oldTip);
+        btn.innerHTML = ICON_COPY;
+      }, 1400);
+    } else {
+      btn.textContent = "Tersalin";
+      setTimeout(() => btn.textContent = "Salin", 1500);
+    }
+  } catch {
+    if (!isIcon) btn.textContent = "Gagal";
+  }
+};
+window.toggleCodeCard = (idx, collapse) => {
+  const box = document.querySelector(`.code-box[data-cid="${idx}"]`);
+  if (!box) return;
+  box.classList.toggle("collapsed", Boolean(collapse));
+  updateJumpButtons();
+};
+
+// Per-turn (command-by-command) jump anchor pills centered inside text column
+const jumpUpBtn = document.getElementById("jumpUpBtn");
+const jumpDownBtn = document.getElementById("jumpDownBtn");
+
+function getTurnAnchors() {
+  const userNodes = Array.from(msgsEl.querySelectorAll(".msg-user"));
+  return userNodes.map((u, i) => {
+    const start = Math.max(0, u.offsetTop - 16);
+    const nextU = userNodes[i + 1];
+    const end = nextU
+      ? Math.max(start, nextU.offsetTop - 24)
+      : Math.max(0, chatEl.scrollHeight - chatEl.clientHeight);
+    return { start, end };
+  });
+}
+
+let _lastScrollY = 0;
+let _jumpHideTimer = null;
+let _hoveringJump = false;
+
+function hideJumpButtons() {
+  if (_hoveringJump) return;
+  jumpUpBtn.classList.remove("visible");
+  jumpDownBtn.classList.remove("visible");
+}
+
+function scheduleJumpHide() {
+  if (_jumpHideTimer) clearTimeout(_jumpHideTimer);
+  _jumpHideTimer = setTimeout(hideJumpButtons, 1100);
+}
+
+[jumpUpBtn, jumpDownBtn].forEach(btn => {
+  btn.addEventListener("mouseenter", () => {
+    _hoveringJump = true;
+    if (_jumpHideTimer) clearTimeout(_jumpHideTimer);
+  });
+  btn.addEventListener("mouseleave", () => {
+    _hoveringJump = false;
+    scheduleJumpHide();
+  });
+});
+
+function updateJumpButtons(fromScroll = false) {
+  const maxScroll = Math.max(0, chatEl.scrollHeight - chatEl.clientHeight);
+  const y = chatEl.scrollTop;
+  if (maxScroll < 60) {
+    hideJumpButtons();
+    _lastScrollY = y;
+    return;
+  }
+  if (!fromScroll) {
+    _lastScrollY = y;
+    return;
+  }
+  const delta = y - _lastScrollY;
+  _lastScrollY = y;
+  if (Math.abs(delta) < 3) return;
+  if (delta > 0) {
+    // Scrolling down -> show ONLY ↓
+    jumpUpBtn.classList.remove("visible");
+    jumpDownBtn.classList.toggle("visible", y < maxScroll - 32);
+  } else {
+    // Scrolling up -> show ONLY ↑
+    jumpDownBtn.classList.remove("visible");
+    jumpUpBtn.classList.toggle("visible", y > 32);
+  }
+  scheduleJumpHide();
+}
+
+jumpUpBtn.onclick = () => {
+  const anchors = getTurnAnchors();
+  if (!anchors.length) { chatEl.scrollTo({ top: 0, behavior: "smooth" }); return; }
+  const y = chatEl.scrollTop;
+  // Jump to start of current command; if already near it, jump to previous command
+  let target = 0;
+  for (let i = anchors.length - 1; i >= 0; i--) {
+    if (anchors[i].start < y - 36) {
+      target = anchors[i].start;
+      break;
+    }
+  }
+  chatEl.scrollTo({ top: Math.max(0, target), behavior: "smooth" });
+};
+
+jumpDownBtn.onclick = () => {
+  const maxScroll = Math.max(0, chatEl.scrollHeight - chatEl.clientHeight);
+  const anchors = getTurnAnchors();
+  if (!anchors.length) { chatEl.scrollTo({ top: maxScroll, behavior: "smooth" }); return; }
+  const y = chatEl.scrollTop;
+  // Jump to end of current command answer; if already near it, jump to next command start/end
+  let target = maxScroll;
+  for (let i = 0; i < anchors.length; i++) {
+    if (y >= anchors[i].start - 40 && y < anchors[i].end - 36) {
+      target = anchors[i].end;
+      break;
+    }
+    if (anchors[i].start > y + 36) {
+      target = anchors[i].start;
+      break;
+    }
+  }
+  chatEl.scrollTo({ top: Math.min(maxScroll, target), behavior: "smooth" });
+};
+
+chatEl.addEventListener("scroll", () => updateJumpButtons(true), { passive: true });
+window.addEventListener("resize", updateJumpButtons);
+window.dlCode = (idx) => {
+  const extMap = { python:".py", py:".py", bash:".sh", sh:".sh", javascript:".js", js:".js", html:".html", css:".css", json:".json", pine:".pine", sql:".sql", mermaid:".mmd" };
+  const item = codeStore[idx]; const ext = extMap[item.lang.toLowerCase()] || ".txt";
+  const blob = new Blob([item.code], { type: "text/plain;charset=utf-8" });
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `kode_${idx+1}${ext}`; a.click(); URL.revokeObjectURL(a.href);
+};
+window.toggleMermaid = (idx, btn) => {
+  const box = btn.closest(".mermaid-box"); if (!box) return;
+  const showCode = box.classList.toggle("show-code");
+  btn.textContent = showCode ? "Diagram" : "Kode";
+};
+window.dlMermaidSvg = (idx) => {
+  const box = document.querySelector(`.mermaid-box[data-mid="${idx}"]`);
+  const svgEl = box && box.querySelector(".mermaid-canvas svg");
+  if (!svgEl) { alert("Diagram belum ter-render. Gunakan tombol .mmd untuk mengunduh kode sumber."); return; }
+  const blob = new Blob([svgEl.outerHTML], { type: "image/svg+xml;charset=utf-8" });
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `diagram_${idx+1}.svg`; a.click(); URL.revokeObjectURL(a.href);
+};
+
+// Fullscreen viewer modal for code & diagrams
+window.openViewer = (idx, isMermaid) => {
+  const item = codeStore[idx]; if (!item) return;
+  viewerIdx = idx;
+  viewerIsSvg = false;
+  if (isMermaid) {
+    const box = document.querySelector(`.mermaid-box[data-mid="${idx}"]`);
+    const svgEl = box && box.querySelector(".mermaid-canvas svg");
+    if (svgEl && !box.classList.contains("show-code")) {
+      viewerTitle.textContent = "Diagram Penuh · mermaid";
+      viewerBody.innerHTML = svgEl.outerHTML;
+      viewerIsSvg = true;
+    } else {
+      viewerTitle.textContent = "Kode · mermaid";
+      viewerBody.innerHTML = `<pre><code>${esc(item.code)}</code></pre>`;
+    }
+  } else {
+    viewerTitle.textContent = `Kode · ${item.lang}`;
+    viewerBody.innerHTML = `<pre><code>${esc(item.code)}</code></pre>`;
+  }
+  viewerModal.classList.add("open");
+  viewerModal.setAttribute("aria-hidden", "false");
+};
+function closeViewer() {
+  viewerModal.classList.remove("open");
+  viewerModal.setAttribute("aria-hidden", "true");
+}
+document.getElementById("viewerCloseBtn").onclick = closeViewer;
+viewerModal.onclick = (e) => { if (e.target === viewerModal) closeViewer(); };
+viewerCopyBtn.onclick = () => { if (viewerIdx !== null) copyCode(viewerIdx, viewerCopyBtn); };
+viewerDlBtn.onclick = () => {
+  if (viewerIdx === null) return;
+  if (viewerIsSvg) dlMermaidSvg(viewerIdx); else dlCode(viewerIdx);
+};
+
+// Stop confirmation modal
+function openStopModal() {
+  stopModal.classList.add("open");
+  stopModal.setAttribute("aria-hidden", "false");
+}
+function closeStopModal() {
+  stopModal.classList.remove("open");
+  stopModal.setAttribute("aria-hidden", "true");
+}
+document.getElementById("stopKeepBtn").onclick = closeStopModal;
+document.getElementById("stopCloseX").onclick = closeStopModal;
+stopModal.onclick = (e) => { if (e.target === stopModal) closeStopModal(); };
+document.getElementById("stopConfirmBtn").onclick = () => {
+  closeStopModal();
+  if (activeAbort) activeAbort.abort();
+};
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    closeStopModal();
+    closeViewer();
+    closeCloudModal();
+    toggleAttachMenu(false);
+    statusModal.classList.remove("open");
+    statusModal.setAttribute("aria-hidden", "true");
+  }
+});
+
+let _mermaidLoading = null;
+function loadMermaid() {
+  if (window.mermaid) return Promise.resolve(window.mermaid);
+  if (_mermaidLoading) return _mermaidLoading;
+  _mermaidLoading = new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js";
+    s.onload = () => {
+      window.mermaid.initialize(getMermaidConfig());
+      resolve(window.mermaid);
+    };
+    s.onerror = () => reject(new Error("Gagal memuat Mermaid dari CDN (offline/diblokir)."));
+    document.head.appendChild(s);
+  });
+  return _mermaidLoading;
+}
+async function renderMermaidIn(container) {
+  const boxes = container.querySelectorAll(".mermaid-box[data-mid]");
+  if (!boxes.length) return;
+  let m;
+  try {
+    m = await loadMermaid();
+    m.initialize(getMermaidConfig());
+  } catch (err) {
+    boxes.forEach(box => {
+      box.classList.add("show-code");
+      const cv = box.querySelector(".mermaid-canvas"); if (cv) cv.innerHTML = "";
+      if (!box.querySelector(".mermaid-err")) {
+        const e = document.createElement("div"); e.className = "mermaid-err";
+        e.textContent = err.message + " Menampilkan kode sumber.";
+        box.appendChild(e);
+      }
+      const btn = box.querySelector(".mini-btn"); if (btn) btn.textContent = "Diagram";
+    });
+    return;
+  }
+  for (const box of boxes) {
+    const idx = parseInt(box.dataset.mid, 10);
+    const rawCode = (codeStore[idx] && codeStore[idx].code) || "";
+    const cleanCode = stripMermaidStyles(rawCode);
+    const cv = box.querySelector(".mermaid-canvas");
+    const oldErr = box.querySelector(".mermaid-err"); if (oldErr) oldErr.remove();
+    try {
+      const uid = `mmd_${idx}_${Date.now()}_${Math.floor(Math.random()*1000)}`;
+      const res = await m.render(uid, cleanCode);
+      cv.innerHTML = res.svg;
+    } catch (err) {
+      box.classList.add("show-code");
+      cv.innerHTML = "";
+      const e = document.createElement("div"); e.className = "mermaid-err";
+      e.textContent = "Sintaks diagram gagal dirender — menampilkan kode sumber.";
+      box.appendChild(e);
+      const btn = box.querySelector(".mini-btn"); if (btn) btn.textContent = "Diagram";
+    }
+  }
+}
+
+// Status API Modal
+function renderStatusTable(d) {
+  statusDot.className = d.active_count > 0 ? "dot-ok" : "dot-off";
+  statusSummary.textContent = `${d.active_count}/${d.total_count} aktif`;
+  statusTableBody.innerHTML = d.providers.map(p => {
+    const badge = `<span class="badge ${p.active ? "ok" : "off"}">${p.active ? "AKTIF" : "KOSONG"}</span>`;
+    const lat = p.n > 0 && p.avg !== null
+      ? `${p.avg.toFixed(1)}s <span style="color:var(--muted);font-size:11.5px">(last ${p.last.toFixed(1)}s · ${p.n}x)</span>`
+      : `<span style="color:var(--muted)">belum diukur</span>`;
+    const chatM = p.chat_models.map(m => `<span class="model-tag">${esc(m)}</span>`).join("");
+    const codeM = p.code_models.map(m => `<span class="model-tag">${esc(m)}</span>`).join("");
+    return `<tr>` +
+      `<td><strong>${esc(p.name)}</strong></td>` +
+      `<td>${badge}</td>` +
+      `<td><div style="font-size:11px;color:var(--muted)">Chat:</div>${chatM}<div style="font-size:11px;color:var(--muted);margin-top:4px">Code:</div>${codeM}</td>` +
+      `<td>${lat}</td>` +
+      `<td>${esc(p.quota)}</td>` +
+      `<td style="color:var(--muted);font-size:12.5px">${esc(p.reset)}</td>` +
+      `</tr>`;
+  }).join("");
+}
+async function refreshStatus(live = false) {
+  try {
+    const r = await fetch(live ? "/api/status?live=1" : "/api/status");
+    const d = await r.json();
+    renderStatusTable(d);
+  } catch {
+    statusSummary.textContent = "offline";
+  }
+}
+document.getElementById("openStatus").onclick = () => {
+  statusModal.classList.add("open");
+  statusModal.setAttribute("aria-hidden", "false");
+  refreshStatus(false);
+};
+document.getElementById("closeStatusBtn").onclick = () => {
+  statusModal.classList.remove("open");
+  statusModal.setAttribute("aria-hidden", "true");
+};
+document.getElementById("refreshStatusBtn").onclick = () => {
+  statusTableBody.innerHTML = `<tr><td colspan="6" style="color:var(--muted)">Mengecek kuota terbaru...</td></tr>`;
+  refreshStatus(true);
+};
+statusModal.onclick = (e) => {
+  if (e.target === statusModal) {
+    statusModal.classList.remove("open");
+    statusModal.setAttribute("aria-hidden", "true");
+  }
+};
+
+inputEl.oninput = () => { inputEl.style.height = "auto"; inputEl.style.height = Math.min(inputEl.scrollHeight, 180) + "px"; };
+inputEl.onkeydown = (e) => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    if (!isSending) send();
+  }
+};
+sendBtn.onclick = () => {
+  if (isSending) openStopModal(); else send();
+};
+
+async function send() {
+  const rawText = inputEl.value.trim();
+  if ((!rawText && !attachment) || isSending) return;
+  let session = getActiveSession();
+  const displayTitle = rawText || (attachment ? attachment.name : "Percakapan baru");
+  if (!session) {
+    session = createSession(shortenTitle(displayTitle));
+  } else if (session.items.length === 0) {
+    session.title = shortenTitle(displayTitle);
+    renderTabs();
+  }
+
+  let displayMsg = rawText || `Analisis file: ${attachment.name}`;
+  let sendContent = rawText || "Analisis lampiran ini dengan ringkas dan jelas.";
+  let sendAtt = null;
+  if (attachment) {
+    if (attachment.kind === "text") {
+      displayMsg = `[${attachment.name}]\n${displayMsg}`;
+      sendContent = `Berikut isi file ${attachment.name}:\n\`\`\`\n${attachment.text}\n\`\`\`\n\n${sendContent}`;
+    } else {
+      displayMsg = `[${attachment.name}]\n${displayMsg}`;
+      sendAtt = attachment;
+    }
+  }
+
+  inputEl.value = ""; inputEl.style.height = "auto";
+  attachment = null; fileInput.value = ""; fileChip.style.display = "none";
+  executeChatRequest(session, displayMsg, sendContent, sendAtt, false);
+}
+
+async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isRetry) {
+  emptyEl.style.display = "none";
+  const histIdx = session.history.length;
+  if (!isRetry) {
+    const userItem = { type: "user", text: displayMsg, rawText: displayMsg, histIdx };
+    session.items.push(userItem);
+    msgsEl.appendChild(buildUserEl(userItem, session.items.length - 1));
+  }
+  session.history.push({ role: "user", content: sendContent });
+  session.focus = focusInput.value.trim();
+  session.route = routeSel.value;
+
+  const aDiv = document.createElement("div"); aDiv.className = "msg-ai";
+  aDiv.innerHTML = `<div class="dots"><span></span><span></span><span></span></div>`;
+  msgsEl.appendChild(aDiv);
+  chatEl.scrollTop = chatEl.scrollHeight;
+
+  activeAbort = new AbortController();
+  setSendBtnState(true);
+  statusLine.textContent = "Memproses...";
+  const targetSessionId = session.id;
+  const routeUsed = session.route;
+
+  try {
+    const res = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: activeAbort.signal,
+      body: JSON.stringify({
+        route: routeUsed,
+        focus: session.focus,
+        messages: session.history,
+        attachment: sendAtt,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Request gagal");
+    const aiItem = {
+      type: "ai",
+      reply: data.reply,
+      reasoning: data.reasoning,
+      provider: data.provider,
+      model: data.model,
+      elapsed: data.elapsed,
+    };
+    session.history.push({ role: "assistant", content: data.reply });
+    session.items.push(aiItem);
+    if (activeId === targetSessionId) {
+      aDiv.innerHTML = buildAiHtml(aiItem);
+      renderMermaidIn(aDiv);
+      statusLine.textContent = `${data.provider} (${data.elapsed}s)`;
+    }
+    refreshStatus(false);
+  } catch (err) {
+    session.history.pop();
+    if (err.name === "AbortError") {
+      const cItem = { type: "cancel", retryText: displayMsg, retrySend: sendContent, retryAtt: sendAtt, routeUsed };
+      session.items.push(cItem);
+      if (activeId === targetSessionId) {
+        aDiv.innerHTML = `<div class="cancel-note">Perintah dibatalkan oleh pengguna.</div>` +
+          `<div class="err-actions"><button class="mini-btn" onclick="retryLastError(false)">Kirim ulang</button></div>`;
+        statusLine.textContent = "Dibatalkan";
+      }
+    } else {
+      const eItem = { type: "err", message: err.message, retryText: displayMsg, retrySend: sendContent, retryAtt: sendAtt, routeUsed };
+      session.items.push(eItem);
+      if (activeId === targetSessionId) {
+        aDiv.innerHTML = buildErrorCard(eItem);
+        statusLine.textContent = "Error";
+      }
+    }
+  } finally {
+    activeAbort = null;
+    closeStopModal();
+    setSendBtnState(false);
+    if (activeId === targetSessionId) { chatEl.scrollTop = chatEl.scrollHeight; setTimeout(updateJumpButtons, 80); }
+  }
+}
+
+refreshStatus(false);
+</script>
+</body>
+</html>
+"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        return
+
+    def _send_json(self, code: int, obj: dict):
+        raw = json.dumps(obj).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        if self.path == "/" or self.path.startswith("/?"):
+            raw = HTML_PAGE.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+        elif self.path.startswith("/api/status"):
+            live = "live=1" in self.path
+            self._send_json(200, build_status_payload(live=live))
+        else:
+            self._send_json(404, {"error": "Not found"})
+
+    def do_POST(self):
+        if self.path == "/api/fetch_url":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                self._send_json(200, fetch_cloud_url(body.get("url", "")))
+            except Exception as e:
+                self._send_json(400, {"error": str(e)})
+            return
+        if self.path != "/api/chat":
+            self._send_json(404, {"error": "Not found"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            res = dispatch_chat(
+                route=body.get("route", "chat"),
+                messages=body.get("messages", []),
+                focus=body.get("focus", ""),
+                attachment=body.get("attachment"),
+            )
+            self._send_json(200, res)
+        except Exception as e:
+            self._send_json(500, {"error": str(e)})
+
+
+if __name__ == "__main__":
+    print(f"AI Hub Lokal berjalan di: http://{HOST}:{PORT}")
+    print("Tekan Ctrl+C untuk berhenti. (Semua riwayat & tab hanya di RAM.)")
+    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
