@@ -82,6 +82,15 @@ CODE_ORDER = ["Gemini", "Zai", "Groq", "OpenRouter"]
 # Pure RAM metrics (no microSD writes)
 LATENCY = {k: {"avg": None, "n": 0, "last": None} for k in PROVIDERS}
 QUOTA_CACHE = {"Groq": None, "OpenRouter": None}
+STORAGE_MODE = os.getenv("AI_WEB_STORAGE", "ram").strip().lower()
+if STORAGE_MODE not in ("ram", "local"):
+    STORAGE_MODE = "ram"
+SESSION_STORE = {
+    "sessions": [],
+    "activeId": None,
+    "sessionSeq": 1,
+    "theme": "dark",
+}
 
 
 def record_latency(name: str, elapsed: float):
@@ -160,6 +169,7 @@ def build_status_payload(live: bool = False):
         "providers": items,
         "active_count": active_count,
         "total_count": len(CHAT_ORDER),
+        "storage_mode": STORAGE_MODE,
     }
 
 
@@ -505,10 +515,56 @@ HTML_PAGE = r"""<!doctype html>
     min-height: 0;
   }
   aside.hidden { display: none; }
+  .brand-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 4px 4px 14px 6px;
+  }
   .brand {
     display: flex; align-items: center; gap: 10px;
-    padding: 6px 8px 14px; font-weight: 600; font-size: 16px; letter-spacing: -.01em;
+    font-weight: 600; font-size: 16px; letter-spacing: -.01em;
   }
+  .side-close-btn {
+    position: relative; background: transparent; border: 1px solid transparent;
+    color: var(--muted); width: 32px; height: 32px; border-radius: 9px;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+    transition: background .15s, color .15s, border-color .15s;
+  }
+  .side-close-btn svg { width: 17px; height: 17px; display: block; }
+  .side-close-btn:hover { background: var(--surface-hover); color: var(--text); border-color: var(--border); }
+  .logo-toggle {
+    position: relative; width: 34px; height: 34px; border-radius: 9px;
+    background: transparent; border: 1px solid transparent; color: var(--text);
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+    transition: background .15s, border-color .15s;
+  }
+  .logo-toggle:hover { background: var(--surface-hover); border-color: var(--border); }
+  .logo-toggle .icon-logo,
+  .logo-toggle .icon-side {
+    position: absolute; inset: 0; margin: auto;
+    transition: opacity .16s ease, transform .18s cubic-bezier(.22,1,.36,1);
+  }
+  .logo-toggle .icon-logo { width: 22px; height: 22px; opacity: 1; transform: scale(1); }
+  .logo-toggle .icon-side { width: 18px; height: 18px; opacity: 0; transform: scale(.86); color: var(--text); }
+  .logo-toggle:hover .icon-logo { opacity: 0; transform: scale(.84); }
+  .logo-toggle:hover .icon-side { opacity: 1; transform: scale(1); }
+  .has-tip::after {
+    content: attr(data-tip);
+    position: absolute; top: calc(100% + 7px); left: 0;
+    background: var(--text); color: var(--bg);
+    font-size: 11px; font-weight: 500; white-space: nowrap;
+    padding: 3px 8px; border-radius: 6px;
+    opacity: 0; pointer-events: none; z-index: 45;
+    transform: translateY(-2px);
+    transition: opacity .12s ease, transform .12s ease;
+  }
+  .side-close-btn.has-tip::after { left: auto; right: 0; }
+  .has-tip:hover::after { opacity: 1; transform: translateY(0); }
+  .side-backdrop {
+    display: none; position: fixed; inset: 0; z-index: 19;
+    background: rgba(10,8,6,.48); backdrop-filter: blur(1px);
+    opacity: 0; transition: opacity .2s ease;
+  }
+  .side-backdrop.open { display: block; opacity: 1; }
   .logo-mark { width: 24px; height: 24px; flex-shrink: 0; display: block; }
   .empty-logo { width: 46px; height: 46px; margin: 0 auto 14px; display: block; }
   .new-btn {
@@ -922,27 +978,37 @@ HTML_PAGE = r"""<!doctype html>
   .code-box.collapsed .code-head,
   .code-box.collapsed pre { display: none; }
   .code-box.collapsed .code-file-card { display: flex; }
+  @media (min-width: 721px) {
+    body.side-open #toggleSide { display: none; }
+  }
   @media (max-width: 720px) {
-    aside { position: fixed; z-index: 20; top: 0; bottom: 0; left: 0; }
+    aside { position: fixed; z-index: 25; top: 0; bottom: 0; left: 0; box-shadow: var(--shadow); }
+    .side-backdrop { z-index: 24; }
     .bubble { max-width: 92%; }
     .head-focus { display: none; }
   }
 </style>
 </head>
 <body>
+  <div class="side-backdrop" id="sideBackdrop"></div>
   <aside id="sidebar">
-    <div class="brand">
-      <svg class="logo-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-        <rect x="1" y="1" width="26" height="26" rx="7" fill="var(--logo-bg)" stroke="var(--border)" stroke-width="1.2"/>
-        <path d="M14 14L8 8M14 14L20 8M14 14L8 20M14 14L20 20" stroke="var(--logo-line)" stroke-width="1.4" stroke-linecap="round"/>
-        <circle cx="8" cy="8" r="2.2" fill="var(--ok)"/>
-        <circle cx="20" cy="8" r="2.2" fill="var(--accent)"/>
-        <circle cx="8" cy="20" r="2.2" fill="var(--accent)"/>
-        <circle cx="20" cy="20" r="2.2" fill="var(--muted)"/>
-        <circle cx="14" cy="14" r="3.4" fill="var(--logo-core)"/>
-        <circle cx="14" cy="14" r="1.4" fill="var(--logo-bg)"/>
-      </svg>
-      AI Hub Lokal
+    <div class="brand-row">
+      <div class="brand">
+        <svg class="logo-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <rect x="1" y="1" width="26" height="26" rx="7" fill="var(--logo-bg)" stroke="var(--border)" stroke-width="1.2"/>
+          <path d="M14 14L8 8M14 14L20 8M14 14L8 20M14 14L20 20" stroke="var(--logo-line)" stroke-width="1.4" stroke-linecap="round"/>
+          <circle cx="8" cy="8" r="2.2" fill="var(--ok)"/>
+          <circle cx="20" cy="8" r="2.2" fill="var(--accent)"/>
+          <circle cx="8" cy="20" r="2.2" fill="var(--accent)"/>
+          <circle cx="20" cy="20" r="2.2" fill="var(--muted)"/>
+          <circle cx="14" cy="14" r="3.4" fill="var(--logo-core)"/>
+          <circle cx="14" cy="14" r="1.4" fill="var(--logo-bg)"/>
+        </svg>
+        AI Hub Lokal
+      </div>
+      <button class="side-close-btn has-tip" id="closeSidebarBtn" data-tip="Tutup sidebar" aria-label="Tutup sidebar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="3" x2="9" y2="21"/><polyline points="15 10 13 12 15 14"/></svg>
+      </button>
     </div>
 
     <button class="new-btn" id="newChat">＋ Percakapan baru</button>
@@ -978,7 +1044,19 @@ HTML_PAGE = r"""<!doctype html>
   <main>
     <header>
       <div class="head-left">
-        <button class="icon-btn" id="toggleSide" title="Sidebar">☰</button>
+        <button class="logo-toggle has-tip" id="toggleSide" data-tip="Sidebar" aria-label="Buka sidebar">
+          <svg class="icon-logo" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+            <rect x="1" y="1" width="26" height="26" rx="7" fill="var(--logo-bg)" stroke="var(--border)" stroke-width="1.2"/>
+            <path d="M14 14L8 8M14 14L20 8M14 14L8 20M14 14L20 20" stroke="var(--logo-line)" stroke-width="1.4" stroke-linecap="round"/>
+            <circle cx="8" cy="8" r="2.2" fill="var(--ok)"/>
+            <circle cx="20" cy="8" r="2.2" fill="var(--accent)"/>
+            <circle cx="8" cy="20" r="2.2" fill="var(--accent)"/>
+            <circle cx="20" cy="20" r="2.2" fill="var(--muted)"/>
+            <circle cx="14" cy="14" r="3.4" fill="var(--logo-core)"/>
+            <circle cx="14" cy="14" r="1.4" fill="var(--logo-bg)"/>
+          </svg>
+          <svg class="icon-side" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+        </button>
         <span class="head-title" id="statusLine">Siap</span>
       </div>
       <div class="head-right">
@@ -1182,8 +1260,108 @@ let activeAbort = null;
 let viewerIdx = null;
 let viewerIsSvg = false;
 
-if (window.innerWidth <= 720) sidebar.classList.add("hidden");
-document.getElementById("toggleSide").onclick = () => sidebar.classList.toggle("hidden");
+const sideBackdrop = document.getElementById("sideBackdrop");
+const closeSidebarBtn = document.getElementById("closeSidebarBtn");
+let storageMode = "ram";
+const LOCAL_KEY = "ai_hub_lokal_state_v1";
+
+function setSidebarOpen(open) {
+  sidebar.classList.toggle("hidden", !open);
+  document.body.classList.toggle("side-open", open);
+  const isMobile = window.innerWidth <= 720;
+  sideBackdrop.classList.toggle("open", open && isMobile);
+}
+setSidebarOpen(window.innerWidth > 720);
+document.getElementById("toggleSide").onclick = () => setSidebarOpen(sidebar.classList.contains("hidden"));
+closeSidebarBtn.onclick = () => setSidebarOpen(false);
+sideBackdrop.onclick = () => setSidebarOpen(false);
+window.addEventListener("resize", () => {
+  const open = !sidebar.classList.contains("hidden");
+  sideBackdrop.classList.toggle("open", open && window.innerWidth <= 720);
+});
+
+function serializeState() {
+  // Strip base64 attachment binaries before persisting so RAM/localStorage stays tiny
+  const cleanSessions = sessions.map(s => ({
+    id: s.id,
+    title: s.title,
+    focus: s.focus || "",
+    route: s.route || "chat",
+    history: s.history || [],
+    items: (s.items || []).map(it => {
+      if (it && it.retryAtt && it.retryAtt.data) {
+        const copy = Object.assign({}, it);
+        copy.retryAtt = null;
+        return copy;
+      }
+      return it;
+    }),
+  }));
+  return { sessions: cleanSessions, activeId, sessionSeq, theme: currentTheme };
+}
+
+let _saveTimer = null;
+function persistState() {
+  if (_saveTimer) clearTimeout(_saveTimer);
+  _saveTimer = setTimeout(() => {
+    const payload = serializeState();
+    if (storageMode === "local") {
+      try { localStorage.setItem(LOCAL_KEY, JSON.stringify(payload)); } catch {}
+    } else {
+      fetch("/api/sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    }
+  }, 150);
+}
+
+function hydrateState(st) {
+  if (!st || typeof st !== "object") return;
+  if (st.theme === "light" || st.theme === "dark") {
+    currentTheme = st.theme;
+    rootEl.setAttribute("data-theme", currentTheme);
+    themeToggle.textContent = currentTheme === "dark" ? "☀ Mode Baca" : "☾ Mode Gelap";
+  }
+  if (Array.isArray(st.sessions)) {
+    sessions = st.sessions;
+    sessionSeq = Math.max(1, Number(st.sessionSeq) || (sessions.length + 1));
+    activeId = st.activeId && sessions.some(s => s.id === st.activeId)
+      ? st.activeId
+      : (sessions[0] ? sessions[0].id : null);
+    const cur = getActiveSession();
+    if (cur) {
+      setFocus(cur.focus || "", false);
+      routeSel.value = cur.route || "chat";
+      statusLine.textContent = cur.title;
+    }
+    renderTabs();
+    renderActiveSession();
+  }
+}
+
+async function initApp() {
+  try {
+    const r = await fetch("/api/status");
+    const d = await r.json();
+    if (d.storage_mode === "local" || d.storage_mode === "ram") storageMode = d.storage_mode;
+    renderStatusTable(d);
+  } catch {
+    statusSummary.textContent = "offline";
+  }
+  if (storageMode === "local") {
+    try {
+      const raw = localStorage.getItem(LOCAL_KEY);
+      if (raw) hydrateState(JSON.parse(raw));
+    } catch {}
+  } else {
+    try {
+      const r = await fetch("/api/sessions");
+      if (r.ok) hydrateState(await r.json());
+    } catch {}
+  }
+}
 const attachWrap = document.getElementById("attachWrap");
 const attachBtn = document.getElementById("attachBtn");
 const attachMenu = document.getElementById("attachMenu");
@@ -1272,6 +1450,7 @@ function applyTheme(theme) {
   currentTheme = theme === "light" ? "light" : "dark";
   rootEl.setAttribute("data-theme", currentTheme);
   themeToggle.textContent = currentTheme === "dark" ? "☀ Mode Baca" : "☾ Mode Gelap";
+  persistState();
   if (window.mermaid) {
     window.mermaid.initialize(getMermaidConfig());
     renderMermaidIn(msgsEl);
@@ -1501,7 +1680,8 @@ function switchSession(id) {
   renderTabs();
   renderActiveSession();
   statusLine.textContent = s.title;
-  if (window.innerWidth <= 720) sidebar.classList.add("hidden");
+  persistState();
+  if (window.innerWidth <= 720) setSidebarOpen(false);
 }
 function deleteSession(id) {
   const idx = sessions.findIndex(x => x.id === id);
@@ -1513,6 +1693,7 @@ function deleteSession(id) {
   renderTabs();
   renderActiveSession();
   if (!activeId) statusLine.textContent = "Siap";
+  persistState();
 }
 
 function buildUserEl(item, itemIdx) {
@@ -1662,6 +1843,7 @@ document.getElementById("newChat").onclick = () => {
   renderTabs();
   renderActiveSession();
   statusLine.textContent = "Percakapan baru";
+  persistState();
   inputEl.focus();
 };
 
@@ -1671,14 +1853,14 @@ function setFocus(val, syncSession = true) {
   document.querySelectorAll(".pill-btn").forEach(b => b.classList.toggle("active", b.dataset.focus === val));
   if (syncSession) {
     const s = getActiveSession();
-    if (s) s.focus = val;
+    if (s) { s.focus = val; persistState(); }
   }
 }
 focusInput.oninput = () => setFocus(focusInput.value.trim());
 document.querySelectorAll(".pill-btn").forEach(b => b.onclick = () => setFocus(b.dataset.focus));
 routeSel.onchange = () => {
   const s = getActiveSession();
-  if (s) s.route = routeSel.value;
+  if (s) { s.route = routeSel.value; persistState(); }
 };
 
 fileInput.onchange = () => {
@@ -2203,6 +2385,7 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
       renderMermaidIn(aDiv);
       statusLine.textContent = `${data.provider} (${data.elapsed}s)`;
     }
+    persistState();
     refreshStatus(false);
   } catch (err) {
     session.history.pop();
@@ -2222,6 +2405,7 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
         statusLine.textContent = "Error";
       }
     }
+    persistState();
   } finally {
     activeAbort = null;
     closeStopModal();
@@ -2230,7 +2414,7 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
   }
 }
 
-refreshStatus(false);
+initApp();
 </script>
 </body>
 </html>
@@ -2260,10 +2444,27 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path.startswith("/api/status"):
             live = "live=1" in self.path
             self._send_json(200, build_status_payload(live=live))
+        elif self.path == "/api/sessions":
+            self._send_json(200, SESSION_STORE)
         else:
             self._send_json(404, {"error": "Not found"})
 
     def do_POST(self):
+        if self.path == "/api/sessions":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                if isinstance(body.get("sessions"), list):
+                    SESSION_STORE["sessions"] = body["sessions"][:30]
+                SESSION_STORE["activeId"] = body.get("activeId")
+                if body.get("sessionSeq"):
+                    SESSION_STORE["sessionSeq"] = int(body["sessionSeq"])
+                if body.get("theme") in ("dark", "light"):
+                    SESSION_STORE["theme"] = body["theme"]
+                self._send_json(200, {"ok": True})
+            except Exception as e:
+                self._send_json(400, {"error": str(e)})
+            return
         if self.path == "/api/fetch_url":
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -2289,7 +2490,25 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(500, {"error": str(e)})
 
 
+def choose_storage_mode():
+    env_mode = os.getenv("AI_WEB_STORAGE", "").strip().lower()
+    if env_mode in ("ram", "local"):
+        return env_mode
+    print("Pilih mode simpan riwayat percakapan:")
+    print("  [1] RAM server (Default - tahan reload browser, bersih saat Ctrl+C, aman microSD)")
+    print("  [2] LocalStorage browser (tetap ada walau server dimatikan)")
+    try:
+        ans = input("Pilihan [1]: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        ans = "1"
+    return "local" if ans == "2" else "ram"
+
+
 if __name__ == "__main__":
+    STORAGE_MODE = choose_storage_mode()
+    label = "RAM server (nol tulis microSD)" if STORAGE_MODE == "ram" else "LocalStorage browser"
+    print(f"Mode riwayat: {label}")
     print(f"AI Hub Lokal berjalan di: http://{HOST}:{PORT}")
-    print("Tekan Ctrl+C untuk berhenti. (Semua riwayat & tab hanya di RAM.)")
+    print("Tekan Ctrl+C untuk berhenti.")
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
