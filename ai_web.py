@@ -495,6 +495,7 @@ HTML_PAGE = r"""<!doctype html>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
     height: 100%;
+    height: 100dvh;
     background-color: var(--bg);
     background-image:
       radial-gradient(var(--grain) 1px, transparent 0),
@@ -756,7 +757,10 @@ HTML_PAGE = r"""<!doctype html>
   .composer {
     display: flex; align-items: flex-end; gap: 8px; background: var(--surface);
     border: 1px solid var(--border); border-radius: 28px; padding: 8px 12px;
+    transition: border-color .24s cubic-bezier(.22,1,.36,1), box-shadow .24s cubic-bezier(.22,1,.36,1), transform .26s cubic-bezier(.22,1,.36,1);
   }
+  .composer:focus-within { box-shadow: 0 6px 20px rgba(44,36,30,.12); }
+  html[data-theme="dark"] .composer:focus-within { box-shadow: 0 6px 20px rgba(0,0,0,.32); }
   .composer:focus-within { border-color: var(--accent); }
   textarea {
     flex: 1; background: transparent; border: none; color: var(--text); outline: none;
@@ -880,7 +884,7 @@ HTML_PAGE = r"""<!doctype html>
   .close-x:hover { background: var(--err-soft); color: var(--err); border-color: var(--err); }
   .attach-wrap { position: relative; display: flex; align-items: center; }
   .attach-btn {
-    transition: transform .22s cubic-bezier(.22,1,.36,1), background .15s, border-color .15s, color .15s;
+    transition: transform .26s cubic-bezier(.22,1,.36,1), background .18s ease, border-color .18s ease, color .18s ease;
     border: 1px solid transparent;
   }
   .attach-btn.open {
@@ -902,12 +906,14 @@ HTML_PAGE = r"""<!doctype html>
     z-index: 35;
     transform-origin: bottom left;
     opacity: 0;
-    transform: translateY(8px) scale(.94);
+    visibility: hidden;
+    transform: translateY(10px) scale(.97);
     pointer-events: none;
-    transition: opacity .18s ease, transform .22s cubic-bezier(.22,1,.36,1);
+    transition: opacity .24s cubic-bezier(.22,1,.36,1), transform .26s cubic-bezier(.22,1,.36,1), visibility .24s ease;
   }
   .attach-menu.open {
     opacity: 1;
+    visibility: visible;
     transform: translateY(0) scale(1);
     pointer-events: auto;
   }
@@ -2327,6 +2333,26 @@ statusModal.onclick = (e) => {
 };
 
 inputEl.oninput = () => { inputEl.style.height = "auto"; inputEl.style.height = Math.min(inputEl.scrollHeight, 180) + "px"; };
+if (window.visualViewport) {
+  let _vvH = window.visualViewport.height;
+  window.visualViewport.addEventListener("resize", () => {
+    const curH = window.visualViewport.height;
+    if (window.innerWidth <= 720) {
+      document.body.style.height = curH + "px";
+      if (curH < _vvH - 80) {
+        setTimeout(() => { chatEl.scrollTo({ top: chatEl.scrollHeight, behavior: "smooth" }); }, 60);
+      }
+    } else {
+      document.body.style.height = "";
+    }
+    _vvH = curH;
+  });
+}
+inputEl.addEventListener("focus", () => {
+  if (window.innerWidth <= 720) {
+    setTimeout(() => { chatEl.scrollTo({ top: chatEl.scrollHeight, behavior: "smooth" }); }, 160);
+  }
+});
 inputEl.onkeydown = (e) => {
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
