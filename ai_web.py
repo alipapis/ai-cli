@@ -2336,16 +2336,18 @@ inputEl.oninput = () => { inputEl.style.height = "auto"; inputEl.style.height = 
 if (window.visualViewport) {
   let _vvH = window.visualViewport.height;
   window.visualViewport.addEventListener("resize", () => {
-    const curH = window.visualViewport.height;
-    if (window.innerWidth <= 720) {
+    const vv = window.visualViewport;
+    const isZoomed = (vv.scale || 1) > 1.02;
+    const curH = vv.height;
+    if (window.innerWidth <= 720 && !isZoomed) {
       document.body.style.height = curH + "px";
-      if (curH < _vvH - 80) {
+      if (curH < _vvH - 80 && document.activeElement === inputEl) {
         setTimeout(() => { chatEl.scrollTo({ top: chatEl.scrollHeight, behavior: "smooth" }); }, 60);
       }
     } else {
       document.body.style.height = "";
     }
-    _vvH = curH;
+    if (!isZoomed) _vvH = curH;
   });
 }
 inputEl.addEventListener("focus", () => {
