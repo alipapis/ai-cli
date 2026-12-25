@@ -5,6 +5,7 @@ Uses the same 4 free providers & env keys as ai_cli.py.
 Binds strictly to 127.0.0.1 (local only). Chat history stays in RAM.
 """
 import base64
+import datetime
 import json
 import os
 from urllib.parse import urlparse
@@ -189,13 +190,131 @@ def build_search_status():
     }
 
 
-def _call_tavily(query: str, api_key: str, max_results: int = 5):
-    payload = json.dumps({
-        "query": query,
-        "search_depth": "basic",
-        "max_results": max_results,
-        "include_answer": False,
-    }).encode("utf-8")
+PRIMARY_INSTITUTION_DOMAINS = [
+    # Bank Sentral Dunia
+    "federalreserve.gov", "ecb.europa.eu", "bankofengland.co.uk", "snb.ch", "riksbank.se",
+    "bi.go.id", "boj.or.jp", "pbc.gov.cn", "rba.gov.au", "rbnz.govt.nz",
+    "mas.gov.sg", "bok.or.kr", "rbi.org.in", "bnm.gov.my", "bot.or.th",
+    # Lembaga Multilateral & Data Makro / Resmi
+    "bis.org", "imf.org", "worldbank.org", "oecd.org", "wto.org",
+    "iea.org", "opec.org", "fred.stlouisfed.org",
+    "bmkg.go.id", "kemenkeu.go.id",
+]
+MAINSTREAM_MEDIA_DOMAINS = [
+    # Indonesia
+    "antaranews.com", "kompas.com", "tempo.co", "detik.com",
+    "cnnindonesia.com", "cnbcindonesia.com", "kontan.co.id", "bisnis.com",
+    "liputan6.com", "tirto.id", "thejakartapost.com",
+    # Global Ekonomi & Geopolitik
+    "reuters.com", "apnews.com", "bbc.com", "ft.com", "bloomberg.com",
+    "wsj.com", "economist.com", "cnbc.com", "nikkei.com", "scmp.com",
+    "aljazeera.com", "dw.com", "france24.com", "theguardian.com",
+    "nytimes.com", "washingtonpost.com", "politico.com",
+    # Think Tank & Riset Geopolitik
+    "foreignaffairs.com", "foreignpolicy.com", "csis.org",
+    "chathamhouse.org", "brookings.edu", "carnegieendowment.org",
+    # Data Pasar
+    "tradingeconomics.com",
+]
+TRUSTED_NEWS_DOMAINS = PRIMARY_INSTITUTION_DOMAINS + MAINSTREAM_MEDIA_DOMAINS
+SPAM_EXCLUDE_DOMAINS = [
+    "facebook.com", "instagram.com", "tiktok.com", "pinterest.com",
+    "quora.com", "blogspot.com", "wordpress.com",
+]
+_NEWS_RE = re.compile(
+    r"\b(berita|kabar|terkini|terbaru|hari ini|kemarin|minggu ini|breaking|news|today|latest|update|isu|politik|geopolitik|ekonomi|makro|inflasi|suku bunga|the fed|ecb|boj|bi rate|ihsg|kurs|rupiah|harga|cuaca|gempa|skor|perang|sanksi|tarif)\b",
+    re.I,
+)
+_TODAY_RE = re.compile(r"\b(hari ini|today|barusan|tadi|sekarang)\b", re.I)
+
+
+def _extract_domain(url: str) -> str:
+    try:
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+        return host[4:] if host.startswith("www.") else host
+    except Exception:
+        return ""
+
+
+def _domain_in_list(domain: str, dom_list: list) -> bool:
+    if not domain:
+        return False
+    return any(domain == d or domain.endswith("." + d) for d in dom_list)
+
+
+def _get_source_tier(domain: str) -> int:
+    if _domain_in_list(domain, PRIMARY_INSTITUTION_DOMAINS):
+        return 1
+    if _domain_in_list(domain, MAINSTREAM_MEDIA_DOMAINS):
+        return 2
+    return 3
+
+
+def _is_trusted_domain(domain: str) -> bool:
+    return _get_source_tier(domain) in (1, 2)
+
+
+def _detect_search_intent(query: str):
+    q = (query or "").strip()
+    is_news = bool(_NEWS_RE.search(q))
+    is_today = bool(_TODAY_RE.search(q))
+    if is_news:
+        return {
+            "is_news": True,
+            "time_range": "day" if is_today else "week",
+            "recency_minutes": 1440 if is_today else 10080,
+            "max_results": 10,
+        }
+    return {"is_news": False, "time_range": None, "recency_minutes": None, "max_results": 6}
+
+
+def _enrich_result(title: str, url: str, snippet: str, pub_date: str = ""):
+    dom = _extract_domain(url)
+    tier = _get_source_tier(dom)
+    return {
+        "title": (title or "").strip(),
+        "url": (url or "").strip(),
+        "snippet": (snippet or "").strip()[:320],
+        "domain": dom,
+        "date": (pub_date or "").strip()[:24],
+        "tier": tier,
+        "trusted": tier in (1, 2),
+    }
+
+
+def _assess_verification(results: list) -> dict:
+    tier1_doms = {r["domain"] for r in results if r.get("tier") == 1 and r.get("domain")}
+    tier2_doms = {r["domain"] for r in results if r.get("tier") == 2 and r.get("domain")}
+    tier3_doms = {r["domain"] for r in results if r.get("tier") == 3 and r.get("domain")}
+    trusted_count = len(tier1_doms) + len(tier2_doms)
+    nonmain_count = len(tier3_doms)
+    if tier1_doms:
+        level = "primary"
+        label = f"Primer/Resmi ({len(tier1_doms)} lembaga, {len(tier2_doms)} mainstream)"
+    elif len(tier2_doms) >= 2:
+        level = "verified"
+        label = f"Terverifikasi lintas sumber ({len(tier2_doms)} media mainstream)"
+    elif len(tier2_doms) == 1:
+        level = "single_mainstream"
+        label = "1 media mainstream (cek silang dianjurkan)"
+    elif nonmain_count >= 5:
+        level = "consensus_nonmain"
+        label = f"Konsensus non-mainstream ({nonmain_count} situs berbeda — tetap cek ulang)"
+    else:
+        level = "low"
+        label = f"Sumber terbatas ({nonmain_count} situs non-mainstream — perlu verifikasi)"
+    return {
+        "level": level,
+        "label": label,
+        "tier1_count": len(tier1_doms),
+        "tier2_count": len(tier2_doms),
+        "tier3_count": nonmain_count,
+        "trusted_count": trusted_count,
+    }
+
+
+def _tavily_post(body_dict: dict, api_key: str, max_results: int = 10):
+    payload = json.dumps(body_dict).encode("utf-8")
     req = urllib.request.Request(
         "https://api.tavily.com/search",
         data=payload,
@@ -206,20 +325,52 @@ def _call_tavily(query: str, api_key: str, max_results: int = 5):
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=10) as resp:
+    with urllib.request.urlopen(req, timeout=12) as resp:
         data = json.loads(resp.read().decode("utf-8", errors="replace"))
-    results = []
+    out = []
     for item in (data.get("results") or [])[:max_results]:
-        results.append({
-            "title": (item.get("title") or "").strip(),
-            "url": (item.get("url") or "").strip(),
-            "snippet": (item.get("content") or "").strip()[:320],
-        })
-    return results
+        out.append(_enrich_result(
+            item.get("title"),
+            item.get("url"),
+            item.get("content"),
+            item.get("published_date") or "",
+        ))
+    out.sort(key=lambda r: (r["tier"], not bool(r["date"])))
+    return out
 
 
-def _call_tinysearch(query: str, api_key: str, max_results: int = 5):
-    qs = urllib.parse.urlencode({"query": query, "language": "id"})
+def _call_tavily(query: str, api_key: str, max_results: int = 10, intent=None):
+    intent = intent or {"is_news": False, "time_range": None, "max_results": max_results}
+    limit = intent.get("max_results", max_results)
+    base = {
+        "query": query,
+        "search_depth": "basic",
+        "max_results": limit,
+        "include_answer": False,
+        "exclude_domains": SPAM_EXCLUDE_DOMAINS,
+    }
+    if intent["is_news"]:
+        base["topic"] = "news"
+        base["time_range"] = intent["time_range"]
+        base["include_published_date"] = True
+        strict = dict(base)
+        strict["include_domains"] = TRUSTED_NEWS_DOMAINS
+        res = _tavily_post(strict, api_key, limit)
+        if len(res) >= 2:
+            return res
+        # Fallback tanpa whitelist jika <2 hasil (tetap filter tanggal & anti-spam)
+        broad = _tavily_post(base, api_key, limit)
+        if not res:
+            return broad
+        seen = {r["url"] for r in res}
+        merged = list(res) + [r for r in broad if r["url"] not in seen]
+        merged.sort(key=lambda r: (r["tier"], not bool(r["date"])))
+        return merged[:limit]
+    return _tavily_post(base, api_key, limit)
+
+
+def _tinysearch_get(params: dict, api_key: str, max_results: int = 10):
+    qs = urllib.parse.urlencode(params)
     url = f"https://api.search.tinyfish.ai?{qs}"
     req = urllib.request.Request(
         url,
@@ -229,16 +380,43 @@ def _call_tinysearch(query: str, api_key: str, max_results: int = 5):
         },
         method="GET",
     )
-    with urllib.request.urlopen(req, timeout=10) as resp:
+    with urllib.request.urlopen(req, timeout=12) as resp:
         data = json.loads(resp.read().decode("utf-8", errors="replace"))
-    results = []
+    out = []
     for item in (data.get("results") or [])[:max_results]:
-        results.append({
-            "title": (item.get("title") or "").strip(),
-            "url": (item.get("url") or "").strip(),
-            "snippet": (item.get("snippet") or "").strip()[:320],
-        })
-    return results
+        out.append(_enrich_result(
+            item.get("title"),
+            item.get("url"),
+            item.get("snippet"),
+            item.get("date") or "",
+        ))
+    out.sort(key=lambda r: (r["tier"], not bool(r["date"])))
+    return out
+
+
+def _call_tinysearch(query: str, api_key: str, max_results: int = 10, intent=None):
+    intent = intent or {"is_news": False, "recency_minutes": None, "max_results": max_results}
+    limit = intent.get("max_results", max_results)
+    params = {
+        "query": query,
+        "exclude_domains": ",".join(SPAM_EXCLUDE_DOMAINS),
+    }
+    if intent["is_news"]:
+        params["domain_type"] = "news"
+        params["recency_minutes"] = intent["recency_minutes"]
+        strict = dict(params)
+        strict["include_domains"] = ",".join(TRUSTED_NEWS_DOMAINS)
+        res = _tinysearch_get(strict, api_key, limit)
+        if len(res) >= 2:
+            return res
+        broad = _tinysearch_get(params, api_key, limit)
+        if not res:
+            return broad
+        seen = {r["url"] for r in res}
+        merged = list(res) + [r for r in broad if r["url"] not in seen]
+        merged.sort(key=lambda r: (r["tier"], not bool(r["date"])))
+        return merged[:limit]
+    return _tinysearch_get(params, api_key, limit)
 
 
 def run_web_search(query: str):
@@ -246,6 +424,7 @@ def run_web_search(query: str):
     if not q:
         return None, [], "Query pencarian kosong.", build_search_status()
 
+    intent = _detect_search_intent(q)
     now = time.time()
     errors = []
     for name in SEARCH_ORDER:
@@ -262,9 +441,9 @@ def run_web_search(query: str):
         t0 = time.time()
         try:
             if name == "Tavily":
-                results = _call_tavily(q, api_key, max_results=5)
+                results = _call_tavily(q, api_key, max_results=intent["max_results"], intent=intent)
             else:
-                results = _call_tinysearch(q, api_key, max_results=5)
+                results = _call_tinysearch(q, api_key, max_results=intent["max_results"], intent=intent)
             st["n"] += 1
             st["last"] = round(time.time() - t0, 2)
             st["exhausted_until"] = 0.0
@@ -288,7 +467,6 @@ def run_web_search(query: str):
             errors.append(f"{name}: {e}")
 
     return None, [], " | ".join(errors) or "Tidak ada API search aktif.", build_search_status()
-
 
 def build_status_payload(live: bool = False):
     if live:
@@ -507,15 +685,31 @@ def dispatch_chat(route: str, messages: list, focus: str, attachment, use_web: b
         last_user = next((m.get("content", "") for m in reversed(trimmed_msgs) if m.get("role") == "user"), "")
         s_prov, s_results, s_err, s_status = run_web_search(last_user)
         if s_prov and s_results:
-            ctx_lines = [f"[HASIL PENCARIAN WEB TERKINI via {s_prov}]"]
+            verif = _assess_verification(s_results)
+            today_str = datetime.date.today().isoformat()
+            ctx_lines = [
+                f"[HASIL PENCARIAN WEB TERKINI via {s_prov} | Tanggal hari ini: {today_str}]",
+                f"[TINGKAT VERIFIKASI: {verif['label']}]",
+            ]
             for i, r in enumerate(s_results, 1):
-                ctx_lines.append(f"{i}. {r['title']}\n   URL: {r['url']}\n   Ringkasan: {r['snippet']}")
-            ctx_lines.append("Gunakan hasil web di atas untuk menjawab pertanyaan terbaru dengan akurat dan sertakan sumber URL bila relevan.")
+                t_val = r.get("tier", 3)
+                tag = "PRIMER/RESMI" if t_val == 1 else ("MAINSTREAM" if t_val == 2 else "NON-MAINSTREAM")
+                dt = r.get("date") or "tanpa tanggal"
+                dom = r.get("domain") or "-"
+                ctx_lines.append(f"{i}. [{tag}] {r['title']} ({dom} | {dt})\n   URL: {r['url']}\n   Ringkasan: {r['snippet']}")
+            ctx_lines.append(
+                "ATURAN VERIFIKASI WAJIB: "
+                "1) Prioritaskan sumber [PRIMER/RESMI] (bank sentral/lembaga multilateral) lalu [MAINSTREAM], dan cocokkan tanggal terbit dengan tanggal hari ini. "
+                "2) Bila tidak ada sumber primer/mainstream namun ada >=5 situs [NON-MAINSTREAM] berbeda yang selaras, sebut sebagai 'konsensus non-mainstream (tetap perlu cek ulang)', bukan fakta mutlak. "
+                "3) Abaikan atau tandai secara eksplisit bila ada hasil tanpa tanggal, usang, atau hanya dari sedikit blog tidak dikenal. "
+                "4) Jangan mengarang isi berita di luar ringkasan di atas."
+            )
             sys_prompt = sys_prompt + "\n\n" + "\n".join(ctx_lines)
             web_meta = {
                 "used": True,
                 "provider": s_prov,
                 "sources": s_results,
+                "verification": verif,
                 "note": "",
                 "all_exhausted": False,
                 "status": s_status,
@@ -1390,7 +1584,7 @@ HTML_PAGE = r"""<!doctype html>
           </select>
           <button class="send-btn" id="sendBtn" title="Kirim">↑</button>
         </div>
-        <div class="disclaimer">Multi-provider gratis lokal · API key tetap di ~/.bashrc</div>
+        <div class="disclaimer">AI Hub Lokal adalah AI dan dapat membuat kesalahan.</div>
       </div>
     </footer>
   </main>
@@ -2138,8 +2332,16 @@ function buildAiHtml(data) {
   aiStore.push({ reply: data.reply || "", provider: data.provider || "", model: data.model || "", web: data.web || null });
   let html = "";
   if (data.web && data.web.used && Array.isArray(data.web.sources) && data.web.sources.length) {
-    const items = data.web.sources.map(s => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title || s.url)}</a></li>`).join("");
-    html += `<details class="web-sources"><summary>Sumber web · ${esc(data.web.provider)} (${data.web.sources.length} hasil)</summary><ul>${items}</ul></details>`;
+    const items = data.web.sources.map(s => {
+      const dom = s.domain ? esc(s.domain) : "";
+      const dt = s.date ? ` · ${esc(s.date)}` : "";
+      let badge = `<span style="opacity:.65"> [Non-mainstream]</span>`;
+      if (s.tier === 1) badge = `<span style="color:var(--accent);font-weight:700"> [Primer/Resmi]</span>`;
+      else if (s.tier === 2 || s.trusted) badge = `<span style="color:var(--accent);font-weight:600"> [Mainstream]</span>`;
+      return `<li><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title || s.url)}</a>${badge}${dom || dt ? `<span style="color:var(--muted);font-size:11px"> — ${dom}${dt}</span>` : ""}</li>`;
+    }).join("");
+    const vLabel = (data.web.verification && data.web.verification.label) ? data.web.verification.label : `${data.web.sources.length} hasil`;
+    html += `<details class="web-sources"><summary>Sumber web · ${esc(data.web.provider)} — ${esc(vLabel)}</summary><ul>${items}</ul></details>`;
   } else if (data.web && !data.web.used && data.web.note) {
     html += `<div class="web-warn">${data.web.all_exhausted ? "Kuota semua API search habis — toggle Web dimatikan otomatis." : "Pencarian web tidak aktif: " + esc(data.web.note)}</div>`;
   }
