@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -82,6 +83,26 @@ CODE_ORDER = ["Gemini", "Zai", "Groq", "OpenRouter"]
 # Pure RAM metrics (no microSD writes)
 LATENCY = {k: {"avg": None, "n": 0, "last": None} for k in PROVIDERS}
 QUOTA_CACHE = {"Groq": None, "OpenRouter": None}
+
+SEARCH_PROVIDERS = {
+    "Tavily": {
+        "name": "Tavily",
+        "label": "Tavily Search",
+        "key_env": "TAVILY_API_KEY",
+        "quota_note": "1.000 kredit/bulan (gratis)",
+    },
+    "TinySearch": {
+        "name": "TinySearch",
+        "label": "TinySearch (TinyFish)",
+        "key_env": "TINYFISH_API_KEY",
+        "quota_note": "gratis (30 req/mnt, 500/jam)",
+    },
+}
+SEARCH_ORDER = ["Tavily", "TinySearch"]
+SEARCH_STATE = {
+    k: {"exhausted_until": 0.0, "reason": "", "n": 0, "last": None}
+    for k in SEARCH_ORDER
+}
 STORAGE_MODE = os.getenv("AI_WEB_STORAGE", "ram").strip().lower()
 if STORAGE_MODE not in ("ram", "local"):
     STORAGE_MODE = "ram"
@@ -127,8 +148,151 @@ def fetch_openrouter_quota(api_key: str):
         return QUOTA_CACHE["OpenRouter"]
 
 
+def reset_search_cooldowns():
+    for st in SEARCH_STATE.values():
+        st["exhausted_until"] = 0.0
+        st["reason"] = ""
+
+
+def build_search_status():
+    now = time.time()
+    items = []
+    any_configured = False
+    any_available = False
+    for name in SEARCH_ORDER:
+        prov = SEARCH_PROVIDERS[name]
+        st = SEARCH_STATE[name]
+        active = bool(os.getenv(prov["key_env"], "").strip())
+        if active:
+            any_configured = True
+        retry_in = max(0, int(st["exhausted_until"] - now))
+        exhausted = active and retry_in > 0
+        if active and not exhausted:
+            any_available = True
+        items.append({
+            "name": name,
+            "label": prov["label"],
+            "key_env": prov["key_env"],
+            "active": active,
+            "exhausted": exhausted,
+            "retry_in_sec": retry_in,
+            "reason": st["reason"] if exhausted else "",
+            "n": st["n"],
+            "last": st["last"],
+            "quota_note": prov["quota_note"],
+        })
+    return {
+        "providers": items,
+        "any_configured": any_configured,
+        "any_available": any_available,
+        "all_exhausted": any_configured and not any_available,
+    }
+
+
+def _call_tavily(query: str, api_key: str, max_results: int = 5):
+    payload = json.dumps({
+        "query": query,
+        "search_depth": "basic",
+        "max_results": max_results,
+        "include_answer": False,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.tavily.com/search",
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+            "User-Agent": "AI-Hub-Lokal/1.0",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    results = []
+    for item in (data.get("results") or [])[:max_results]:
+        results.append({
+            "title": (item.get("title") or "").strip(),
+            "url": (item.get("url") or "").strip(),
+            "snippet": (item.get("content") or "").strip()[:320],
+        })
+    return results
+
+
+def _call_tinysearch(query: str, api_key: str, max_results: int = 5):
+    qs = urllib.parse.urlencode({"query": query, "language": "id"})
+    url = f"https://api.search.tinyfish.ai?{qs}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "X-API-Key": api_key,
+            "User-Agent": "AI-Hub-Lokal/1.0",
+        },
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    results = []
+    for item in (data.get("results") or [])[:max_results]:
+        results.append({
+            "title": (item.get("title") or "").strip(),
+            "url": (item.get("url") or "").strip(),
+            "snippet": (item.get("snippet") or "").strip()[:320],
+        })
+    return results
+
+
+def run_web_search(query: str):
+    q = (query or "").strip()[:300]
+    if not q:
+        return None, [], "Query pencarian kosong.", build_search_status()
+
+    now = time.time()
+    errors = []
+    for name in SEARCH_ORDER:
+        prov = SEARCH_PROVIDERS[name]
+        st = SEARCH_STATE[name]
+        api_key = os.getenv(prov["key_env"], "").strip()
+        if not api_key:
+            errors.append(f"{name}: key belum diset ({prov['key_env']})")
+            continue
+        if now < st["exhausted_until"]:
+            mins = max(1, int((st["exhausted_until"] - now) // 60))
+            errors.append(f"{name}: {st['reason'] or 'kuota habis'} (coba lagi ~{mins} mnt)")
+            continue
+        t0 = time.time()
+        try:
+            if name == "Tavily":
+                results = _call_tavily(q, api_key, max_results=5)
+            else:
+                results = _call_tinysearch(q, api_key, max_results=5)
+            st["n"] += 1
+            st["last"] = round(time.time() - t0, 2)
+            st["exhausted_until"] = 0.0
+            st["reason"] = ""
+            return name, results, "", build_search_status()
+        except urllib.error.HTTPError as e:
+            if e.code in (402, 432, 433):
+                st["exhausted_until"] = now + 86400
+                st["reason"] = f"kuota habis (HTTP {e.code})"
+            elif e.code == 429:
+                st["exhausted_until"] = now + 900
+                st["reason"] = "batas kuota/laju habis (HTTP 429)"
+            elif e.code in (401, 403):
+                st["exhausted_until"] = now + 3600
+                st["reason"] = f"key ditolak (HTTP {e.code})"
+            else:
+                errors.append(f"{name}: HTTP {e.code}")
+                continue
+            errors.append(f"{name}: {st['reason']}")
+        except Exception as e:
+            errors.append(f"{name}: {e}")
+
+    return None, [], " | ".join(errors) or "Tidak ada API search aktif.", build_search_status()
+
+
 def build_status_payload(live: bool = False):
     if live:
+        reset_search_cooldowns()
         or_key = os.getenv(PROVIDERS["OpenRouter"]["key_env"], "").strip()
         if or_key:
             fetch_openrouter_quota(or_key)
@@ -170,6 +334,7 @@ def build_status_payload(live: bool = False):
         "active_count": active_count,
         "total_count": len(CHAT_ORDER),
         "storage_mode": STORAGE_MODE,
+        "web_search": build_search_status(),
     }
 
 
@@ -329,13 +494,43 @@ def call_gemini_native(prov: dict, model: str, api_key: str, messages: list, att
     return "".join(texts).strip(), "\n".join(thoughts).strip(), elapsed
 
 
-def dispatch_chat(route: str, messages: list, focus: str, attachment):
+def dispatch_chat(route: str, messages: list, focus: str, attachment, use_web: bool = False):
     mode = "code" if route == "code" else "chat"
     order = ordered_providers(route)
     if attachment and attachment.get("kind") in ("image", "binary") and route not in PROVIDERS:
         order = ["Gemini"] + (["OpenRouter"] if attachment["kind"] == "image" else [])
 
-    full_msgs = [{"role": "system", "content": build_system(focus)}] + messages[-MAX_HISTORY:]
+    web_meta = None
+    sys_prompt = build_system(focus)
+    trimmed_msgs = list(messages[-MAX_HISTORY:])
+    if use_web:
+        last_user = next((m.get("content", "") for m in reversed(trimmed_msgs) if m.get("role") == "user"), "")
+        s_prov, s_results, s_err, s_status = run_web_search(last_user)
+        if s_prov and s_results:
+            ctx_lines = [f"[HASIL PENCARIAN WEB TERKINI via {s_prov}]"]
+            for i, r in enumerate(s_results, 1):
+                ctx_lines.append(f"{i}. {r['title']}\n   URL: {r['url']}\n   Ringkasan: {r['snippet']}")
+            ctx_lines.append("Gunakan hasil web di atas untuk menjawab pertanyaan terbaru dengan akurat dan sertakan sumber URL bila relevan.")
+            sys_prompt = sys_prompt + "\n\n" + "\n".join(ctx_lines)
+            web_meta = {
+                "used": True,
+                "provider": s_prov,
+                "sources": s_results,
+                "note": "",
+                "all_exhausted": False,
+                "status": s_status,
+            }
+        else:
+            web_meta = {
+                "used": False,
+                "provider": None,
+                "sources": [],
+                "note": s_err,
+                "all_exhausted": s_status.get("all_exhausted", False),
+                "status": s_status,
+            }
+
+    full_msgs = [{"role": "system", "content": sys_prompt}] + trimmed_msgs
     errors = []
 
     for name in order:
@@ -368,6 +563,7 @@ def dispatch_chat(route: str, messages: list, focus: str, attachment):
                     "reply": reply,
                     "reasoning": reasoning,
                     "elapsed": round(elapsed, 2),
+                    "web": web_meta,
                 }
             except urllib.error.HTTPError as e:
                 detail = e.read().decode("utf-8", errors="replace")[:200]
@@ -766,6 +962,43 @@ HTML_PAGE = r"""<!doctype html>
     flex: 1; background: transparent; border: none; color: var(--text); outline: none;
     resize: none; max-height: 180px; font: inherit; line-height: 1.45; padding: 6px 4px;
   }
+  .web-toggle {
+    display: inline-flex; align-items: center; gap: 5px;
+    background: var(--bg); color: var(--muted); border: 1px solid var(--border);
+    border-radius: 999px; padding: 5px 10px; font-size: 12px; line-height: 1.2;
+    cursor: pointer; margin-bottom: 2px; flex-shrink: 0;
+    transition: background .22s cubic-bezier(.22,1,.36,1), color .22s cubic-bezier(.22,1,.36,1), border-color .22s cubic-bezier(.22,1,.36,1), opacity .22s ease;
+  }
+  .web-toggle svg { width: 13px; height: 13px; flex-shrink: 0; }
+  .web-toggle.on {
+    background: var(--accent); color: var(--accent-ink); border-color: var(--accent);
+    font-weight: 600;
+  }
+  .web-toggle:disabled, .web-toggle.exhausted {
+    opacity: .42; cursor: not-allowed; text-decoration: line-through;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .web-toggle:not(:disabled):not(.on):hover { color: var(--text); border-color: var(--accent); }
+  }
+  @media (max-width: 420px) {
+    .web-toggle span { display: none; }
+    .web-toggle { padding: 6px; }
+  }
+  .web-sources {
+    margin: 0 0 8px 0; font-size: 12px; color: var(--muted);
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; padding: 7px 10px;
+  }
+  .web-sources summary { cursor: pointer; font-weight: 500; color: var(--text); }
+  .web-sources ul { margin: 6px 0 2px 16px; padding: 0; }
+  .web-sources li { margin: 3px 0; word-break: break-word; }
+  .web-sources a { color: var(--accent); text-decoration: none; }
+  .web-sources a:hover { text-decoration: underline; }
+  .web-warn {
+    margin: 0 0 8px 0; font-size: 12px; color: var(--warn, var(--accent));
+    background: var(--surface); border: 1px dashed var(--border);
+    border-radius: 10px; padding: 6px 10px;
+  }
   select.route {
     background: var(--bg); color: var(--text); border: 1px solid var(--border);
     border-radius: 999px; padding: 5px 10px; font-size: 12px; outline: none;
@@ -1143,6 +1376,10 @@ HTML_PAGE = r"""<!doctype html>
             </div>
           </div>
           <textarea id="input" rows="1" placeholder="Tulis pesan... (Enter kirim, Shift+Enter baris baru)"></textarea>
+          <button type="button" class="web-toggle" id="webToggle" title="Pencarian web (Tavily → TinySearch)" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            <span>Web</span>
+          </button>
           <select id="routeSelect" class="route" title="Mode / Provider">
             <option value="chat">Auto (Cepat)</option>
             <option value="code">Code (Kualitas)</option>
@@ -1184,8 +1421,24 @@ HTML_PAGE = r"""<!doctype html>
           </tbody>
         </table>
       </div>
+      <h3 style="margin:14px 0 8px;font-size:13.5px;color:var(--text)">Web Search API (Failover otomatis)</h3>
+      <div class="table-wrap" style="margin:0">
+        <table class="status-table">
+          <thead>
+            <tr>
+              <th>Layanan</th>
+              <th>Key / Status</th>
+              <th>Pencarian Sesi</th>
+              <th>Keterangan Kuota</th>
+            </tr>
+          </thead>
+          <tbody id="searchStatusBody">
+            <tr><td colspan="4" style="color:var(--muted)">Memuat data...</td></tr>
+          </tbody>
+        </table>
+      </div>
       <p class="modal-note">
-        Data latensi dan jumlah request dihitung di RAM selama server berjalan. Kuota Groq diambil otomatis dari header respons saat chat; kuota OpenRouter dicek langsung saat tombol <strong>Segarkan Kuota</strong> ditekan.
+        Data latensi dan jumlah request dihitung di RAM selama server berjalan. Kuota Groq diambil otomatis dari header respons saat chat; kuota OpenRouter dicek langsung saat tombol <strong>Segarkan Kuota</strong> ditekan (sekaligus mereset cooldown sementara search API).
       </p>
     </div>
   </div>
@@ -1250,6 +1503,51 @@ const statusLine = document.getElementById("statusLine");
 const statusDot = document.getElementById("statusDot");
 const statusSummary = document.getElementById("statusSummary");
 const statusModal = document.getElementById("statusModal");
+const searchStatusBody = document.getElementById("searchStatusBody");
+const webToggleBtn = document.getElementById("webToggle");
+let webEnabled = false;
+let webAvailable = false;
+let webStatusText = "";
+
+function updateWebToggleUI(ws) {
+  if (ws) {
+    webAvailable = !!ws.any_available;
+    if (!ws.any_configured) {
+      webEnabled = false;
+      webStatusText = "Set TAVILY_API_KEY / TINYFISH_API_KEY di ~/.bashrc";
+      webToggleBtn.disabled = true;
+      webToggleBtn.classList.remove("on", "exhausted");
+      webToggleBtn.setAttribute("aria-pressed", "false");
+      webToggleBtn.title = webStatusText;
+      const sp = webToggleBtn.querySelector("span"); if (sp) sp.textContent = "Web";
+      return;
+    }
+    if (ws.all_exhausted || !ws.any_available) {
+      webEnabled = false;
+      webStatusText = "Semua kuota search API habis — otomatis mati hingga reset / klik Segarkan Kuota";
+      webToggleBtn.disabled = true;
+      webToggleBtn.classList.remove("on");
+      webToggleBtn.classList.add("exhausted");
+      webToggleBtn.setAttribute("aria-pressed", "false");
+      webToggleBtn.title = webStatusText;
+      const sp = webToggleBtn.querySelector("span"); if (sp) sp.textContent = "Habis";
+      return;
+    }
+    webToggleBtn.disabled = false;
+    webToggleBtn.classList.remove("exhausted");
+    const activeNames = (ws.providers || []).filter(p => p.active && !p.exhausted).map(p => p.name).join(" → ");
+    webStatusText = `Pencarian web (${activeNames})`;
+  }
+  webToggleBtn.classList.toggle("on", webEnabled && webAvailable);
+  webToggleBtn.setAttribute("aria-pressed", String(webEnabled && webAvailable));
+  webToggleBtn.title = webEnabled ? `${webStatusText} · Aktif` : `${webStatusText} · Klik untuk aktifkan`;
+  const sp = webToggleBtn.querySelector("span"); if (sp) sp.textContent = "Web";
+}
+webToggleBtn.onclick = () => {
+  if (webToggleBtn.disabled || !webAvailable) return;
+  webEnabled = !webEnabled;
+  updateWebToggleUI(null);
+};
 const statusTableBody = document.getElementById("statusTableBody");
 const tabListEl = document.getElementById("tabList");
 const tabCountEl = document.getElementById("tabCount");
@@ -1837,8 +2135,14 @@ function renderActiveSession() {
 
 function buildAiHtml(data) {
   const aiIdx = aiStore.length;
-  aiStore.push({ reply: data.reply || "", provider: data.provider || "", model: data.model || "" });
+  aiStore.push({ reply: data.reply || "", provider: data.provider || "", model: data.model || "", web: data.web || null });
   let html = "";
+  if (data.web && data.web.used && Array.isArray(data.web.sources) && data.web.sources.length) {
+    const items = data.web.sources.map(s => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title || s.url)}</a></li>`).join("");
+    html += `<details class="web-sources"><summary>Sumber web · ${esc(data.web.provider)} (${data.web.sources.length} hasil)</summary><ul>${items}</ul></details>`;
+  } else if (data.web && !data.web.used && data.web.note) {
+    html += `<div class="web-warn">${data.web.all_exhausted ? "Kuota semua API search habis — toggle Web dimatikan otomatis." : "Pencarian web tidak aktif: " + esc(data.web.note)}</div>`;
+  }
   if (data.reasoning) html += `<details class="think"><summary>Langkah berpikir</summary><pre>${esc(data.reasoning)}</pre></details>`;
   html += `<div class="ai-body">${renderMd(data.reply)}</div>`;
   html += `<div class="ai-actions">` +
@@ -2286,6 +2590,21 @@ async function renderMermaidIn(container) {
 function renderStatusTable(d) {
   statusDot.className = d.active_count > 0 ? "dot-ok" : "dot-off";
   statusSummary.textContent = `${d.active_count}/${d.total_count} aktif`;
+  if (d.web_search) {
+    updateWebToggleUI(d.web_search);
+    if (searchStatusBody) {
+      searchStatusBody.innerHTML = (d.web_search.providers || []).map(p => {
+        let badge = `<span class="badge off">KOSONG</span>`;
+        if (p.active && !p.exhausted) badge = `<span class="badge ok">SIAP</span>`;
+        else if (p.active && p.exhausted) badge = `<span class="badge off">HABIS</span>`;
+        const extra = p.exhausted && p.retry_in_sec > 0
+          ? `<div style="font-size:11px;color:var(--muted);margin-top:2px">${esc(p.reason || "limit")} · ~${Math.max(1, Math.ceil(p.retry_in_sec / 60))} mnt</div>`
+          : (!p.active ? `<div style="font-size:11px;color:var(--muted);margin-top:2px">set ${esc(p.key_env)}</div>` : "");
+        const used = p.n > 0 ? `${p.n}x <span style="color:var(--muted);font-size:11.5px">(last ${p.last}s)</span>` : `<span style="color:var(--muted)">0x</span>`;
+        return `<tr><td><strong>${esc(p.label)}</strong></td><td>${badge}${extra}</td><td>${used}</td><td style="color:var(--muted);font-size:12.5px">${esc(p.quota_note)}</td></tr>`;
+      }).join("");
+    }
+  }
   statusTableBody.innerHTML = d.providers.map(p => {
     const badge = `<span class="badge ${p.active ? "ok" : "off"}">${p.active ? "AKTIF" : "KOSONG"}</span>`;
     const lat = p.n > 0 && p.avg !== null
@@ -2428,6 +2747,7 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
         focus: session.focus,
         messages: session.history,
         attachment: sendAtt,
+        use_web: webEnabled && webAvailable,
       }),
     });
     const data = await res.json();
@@ -2439,7 +2759,9 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
       provider: data.provider,
       model: data.model,
       elapsed: data.elapsed,
+      web: data.web || null,
     };
+    if (data.web && data.web.status) updateWebToggleUI(data.web.status);
     session.history.push({ role: "assistant", content: data.reply });
     session.items.push(aiItem);
     if (activeId === targetSessionId) {
@@ -2546,6 +2868,7 @@ class Handler(BaseHTTPRequestHandler):
                 messages=body.get("messages", []),
                 focus=body.get("focus", ""),
                 attachment=body.get("attachment"),
+                use_web=bool(body.get("use_web", False)),
             )
             self._send_json(200, res)
         except Exception as e:
