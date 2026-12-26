@@ -1194,6 +1194,241 @@ def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_
     raise RuntimeError(" | ".join(errors) or "Tidak ada provider aktif.")
 
 
+def _safe_calc(expr: str) -> str:
+    """Evaluasi ekspresi matematika aman berbasis AST tanpa eval()."""
+    import ast, math, operator
+    raw = str(expr or "").strip()
+    if not raw or len(raw) > 200:
+        return "Error: ekspresi kosong atau terlalu panjang."
+    raw = raw.replace("^", "**").replace("×", "*").replace("÷", "/")
+    ops = {
+        ast.Add: operator.add, ast.Sub: operator.sub,
+        ast.Mult: operator.mul, ast.Div: operator.truediv,
+        ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod,
+        ast.Pow: operator.pow, ast.USub: operator.neg, ast.UAdd: operator.pos,
+    }
+    funcs = {
+        "round": round, "abs": abs, "min": min, "max": max, "pow": pow,
+        "sqrt": math.sqrt, "log": math.log, "log10": math.log10,
+        "exp": math.exp, "sin": math.sin, "cos": math.cos, "tan": math.tan,
+        "ceil": math.ceil, "floor": math.floor,
+    }
+    consts = {"pi": math.pi, "e": math.e}
+
+    def _eval(node):
+        if isinstance(node, ast.Expression):
+            return _eval(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return node.value
+        if isinstance(node, ast.Name) and node.id in consts:
+            return consts[node.id]
+        if isinstance(node, ast.BinOp) and type(node.op) in ops:
+            a, b = _eval(node.left), _eval(node.right)
+            if isinstance(node.op, ast.Pow) and abs(b) > 1000:
+                raise ValueError("Eksponen terlalu besar.")
+            return ops[type(node.op)](a, b)
+        if isinstance(node, ast.UnaryOp) and type(node.op) in ops:
+            return ops[type(node.op)](_eval(node.operand))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in funcs:
+            args = [_eval(x) for x in node.args]
+            return funcs[node.func.id](*args)
+        raise ValueError("Operasi tidak diizinkan.")
+
+    try:
+        tree = ast.parse(raw, mode="eval")
+        val = _eval(tree)
+        if isinstance(val, float) and val.is_integer():
+            return str(int(val))
+        return f"{val:.10g}" if isinstance(val, float) else str(val)
+    except Exception as e:
+        return f"Error hitung: {e}"
+
+
+def _agent_extract_json(text: str):
+    """Ambil objek JSON ReAct pertama dari balasan LLM."""
+    s = str(text or "").strip()
+    m = re.search(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", s, re.IGNORECASE)
+    cand = m.group(1) if m else s
+    if not cand.startswith("{"):
+        start = cand.find("{")
+        end = cand.rfind("}")
+        if start != -1 and end > start:
+            cand = cand[start:end + 1]
+    try:
+        obj = json.loads(cand)
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
+
+
+def _run_agent_tool(action: str, tool_input: str, web_range: str = ""):
+    """Jalankan satu tool agent aman. Return (obs_text, extra_dict)."""
+    act = str(action or "").strip().lower()
+    inp = str(tool_input or "").strip()
+    if act == "calc":
+        return f"Hasil hitung `{inp}` = {_safe_calc(inp)}", {}
+    if act == "web_search":
+        res = run_web_search(inp, web_range=web_range)
+        if not res.get("used"):
+            return f"Pencarian web tidak tersedia: {res.get('note') or 'gagal'}.", {"web": res}
+        rows = []
+        for idx, r in enumerate(res.get("results", [])[:6], 1):
+            dt = f" ({r.get('date')})" if r.get("date") else ""
+            rows.append(f"[{idx}] {r.get('title','')}{dt}\n    URL: {r.get('url','')}\n    {r.get('snippet','')}")
+        obs = f"Ditemukan {len(rows)} hasil ({res.get('provider','')}):\n" + "\n".join(rows)
+        return obs[:3200], {"web": res}
+    if act == "fetch_url":
+        info = fetch_cloud_url(inp)
+        if info.get("error"):
+            return f"Gagal baca URL: {info['error']}", {}
+        txt = str(info.get("text") or info.get("content") or "")[:2600]
+        return f"Isi halaman ({info.get('name') or inp}):\n{txt}", {}
+    if act == "market_compare":
+        liq = fetch_liquidity_compare(inp, web_range=web_range)
+        if not liq:
+            return f"Data pasar untuk '{inp}' tidak ditemukan.", {}
+        obs = (
+            f"Aset: {liq.get('label')} ({liq.get('unit','')}) | "
+            f"Awal ({liq.get('start_date')}): {liq.get('start_fmt')} -> "
+            f"Kini ({liq.get('end_date')}): {liq.get('end_fmt')} | "
+            f"Perubahan: {liq.get('pct_str')} ({liq.get('symbol')})"
+        )
+        return obs, {"liquidity": liq}
+    return f"Tool tidak dikenal: '{act}'. Pilihan: web_search, fetch_url, calc, market_compare.", {}
+
+
+def dispatch_agent(
+    route: str,
+    messages: list,
+    focus: str,
+    attachments=None,
+    personal=None,
+    web_range: str = "",
+    project=None,
+    or_model: str = "",
+    max_steps: int = 5,
+):
+    """Loop ReAct ringan (maks 5 langkah) berbasis dispatch_chat()."""
+    t0 = time.time()
+    max_steps = max(1, min(int(max_steps or 5), 5))
+    agent_rules = (
+        "Kamu berjalan dalam mode AGENT (ReAct). Kamu memiliki 4 tool aman:\n"
+        "- web_search: cari info/berita terbaru di internet (input: query pencarian singkat).\n"
+        "- fetch_url: baca teks dari URL publik (input: https://...).\n"
+        "- calc: hitung matematika akurat (input: ekspresi Python aritmatika, cth: (1250-980)/980*100).\n"
+        "- market_compare: ambil perbandingan harga/likuiditas 2 titik aset global (input: nama aset, cth: btc, gold, sp500).\n\n"
+        "ATURAN WAJIB BALASAN (SELALU JSON VALID SAJA, TANPA TEKS DI LUAR JSON):\n"
+        '1. Jika butuh tool: {"thought": "alasan singkat", "action": "nama_tool", "input": "argumen"}\n'
+        '2. Jika data sudah cukup: {"thought": "ringkasan alasan", "final": "jawaban akhir lengkap dalam Markdown rapi"}\n'
+        "Jangan mengarang hasil tool. Gunakan paling banyak " + str(max_steps) + " langkah."
+    )
+    proj_merged = dict(project) if isinstance(project, dict) else {}
+    existing_inst = str(proj_merged.get("instructions") or "").strip()
+    proj_merged["instructions"] = (existing_inst + "\n\n" + agent_rules).strip() if existing_inst else agent_rules
+
+    work_msgs = [dict(m) for m in (messages or [])]
+    steps = []
+    agg_sources = []
+    seen_urls = set()
+    last_web = None
+    last_liq = None
+    last_res = None
+    final_answer = ""
+
+    for step_no in range(1, max_steps + 1):
+        res = dispatch_chat(
+            route=route,
+            messages=work_msgs,
+            focus=focus,
+            attachments=attachments if step_no == 1 else None,
+            use_web=False,
+            personal=personal,
+            web_range=web_range,
+            project=proj_merged,
+            or_model=or_model,
+        )
+        last_res = res
+        raw_reply = str(res.get("reply") or "").strip()
+        parsed = _agent_extract_json(raw_reply)
+        if not parsed:
+            final_answer = raw_reply
+            break
+        if "final" in parsed and parsed.get("final") is not None:
+            final_answer = str(parsed.get("final") or "").strip()
+            steps.append({
+                "step": step_no,
+                "thought": str(parsed.get("thought") or ""),
+                "action": "final",
+                "input": "",
+                "observation": "Jawaban akhir disusun.",
+            })
+            break
+        action = str(parsed.get("action") or "").strip()
+        tool_input = str(parsed.get("input") or "").strip()
+        thought = str(parsed.get("thought") or "")
+        if not action:
+            final_answer = raw_reply
+            break
+        obs, extra = _run_agent_tool(action, tool_input, web_range=web_range)
+        if extra.get("web"):
+            w = extra["web"]
+            last_web = w
+            for s in (w.get("results") or []):
+                u = s.get("url")
+                if u and u not in seen_urls:
+                    seen_urls.add(u)
+                    agg_sources.append(s)
+        if extra.get("liquidity"):
+            last_liq = extra["liquidity"]
+        steps.append({
+            "step": step_no,
+            "thought": thought,
+            "action": action,
+            "input": tool_input,
+            "observation": obs[:800],
+        })
+        work_msgs.append({"role": "assistant", "content": json.dumps({"thought": thought, "action": action, "input": tool_input}, ensure_ascii=False)})
+        work_msgs.append({"role": "user", "content": f"[OBSERVASI TOOL {action}]\n{obs}\n\nLanjutkan dengan JSON action berikutnya atau JSON final."})
+
+    if not final_answer:
+        work_msgs.append({"role": "user", "content": 'Langkah tool sudah mencapai batas. Sekarang berikan jawaban akhir lengkap dalam JSON {"thought":"...","final":"..."} berdasarkan observasi di atas.'})
+        last_res = dispatch_chat(
+            route=route,
+            messages=work_msgs,
+            focus=focus,
+            use_web=False,
+            personal=personal,
+            web_range=web_range,
+            project=proj_merged,
+            or_model=or_model,
+        )
+        raw_last = str(last_res.get("reply") or "").strip()
+        parsed_last = _agent_extract_json(raw_last)
+        final_answer = str(parsed_last.get("final") or raw_last) if parsed_last else raw_last
+
+    elapsed = round(time.time() - t0, 2)
+    web_payload = None
+    if last_web:
+        web_payload = {
+            "used": bool(agg_sources),
+            "provider": last_web.get("provider", ""),
+            "sources": agg_sources[:10],
+            "status": last_web.get("status"),
+            "verification": _assess_verification(agg_sources) if agg_sources else None,
+        }
+    return {
+        "reply": final_answer,
+        "reasoning": (last_res or {}).get("reasoning", ""),
+        "provider": (last_res or {}).get("provider", ""),
+        "model": (last_res or {}).get("model", ""),
+        "elapsed": elapsed,
+        "web": web_payload,
+        "liquidity": last_liq,
+        "agent_steps": steps,
+        "or_latencies": (last_res or {}).get("or_latencies"),
+    }
+
+
 def _normalize_cloud_url(url: str) -> str:
     url = (url or "").strip()
     m = re.search(r"drive\.google\.com/file/d/([a-zA-Z0-9_-]+)", url)
@@ -1905,6 +2140,22 @@ HTML_PAGE = r"""<!doctype html>
   .web-sources summary { cursor: pointer; font-weight: 500; color: var(--text); }
   .web-sources ul { margin: 6px 0 2px 16px; padding: 0; }
   .web-sources li { margin: 3px 0; word-break: break-word; }
+  .agent-trace {
+    margin: 0 0 10px; border: 1px solid var(--border); border-radius: 10px;
+    background: var(--surface); font-size: 12.5px; overflow: hidden;
+  }
+  .agent-trace summary {
+    cursor: pointer; padding: 7px 12px; color: var(--accent); font-weight: 600;
+    list-style: none; display: flex; align-items: center; gap: 6px;
+  }
+  .agent-trace summary::-webkit-details-marker { display: none; }
+  .agent-trace summary::before { content: "▸"; font-size: 11px; transition: transform .15s; }
+  .agent-trace[open] summary::before { transform: rotate(90deg); }
+  .agent-steps { border-top: 1px solid var(--border); padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; max-height: 280px; overflow-y: auto; }
+  .agent-step { padding: 7px 9px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); line-height: 1.45; }
+  .agent-step-head { display: flex; align-items: center; gap: 6px; font-weight: 600; margin-bottom: 3px; color: var(--text); }
+  .agent-badge { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--accent-soft, rgba(217,171,115,.15)); color: var(--accent); border: 1px solid var(--accent); }
+  .agent-step-obs { margin-top: 4px; color: var(--muted); font-size: 11.5px; white-space: pre-wrap; word-break: break-word; max-height: 110px; overflow-y: auto; }
   .web-sources a { color: var(--accent); text-decoration: none; }
   .web-sources a:hover { text-decoration: underline; }
   .ai-body a { color: var(--accent); text-decoration: none; border-bottom: 1px dotted var(--accent); }
@@ -2331,6 +2582,10 @@ HTML_PAGE = r"""<!doctype html>
           <button type="button" class="web-toggle" id="webToggle" title="Pencarian web (Tavily → TinySearch)" aria-pressed="false">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
             <span>Web</span>
+          </button>
+          <button type="button" class="web-toggle" id="agentToggle" title="Mode Agent (ReAct loop: web_search, fetch_url, calc, market_compare)" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/><circle cx="12" cy="12" r="4"/></svg>
+            <span>Agent</span>
           </button>
           <div class="dd-wrap web-range-wrap" id="webRangeWrap">
             <button type="button" class="dd-btn web-range-btn" id="webRangeBtn" aria-haspopup="listbox" aria-expanded="false" title="Pilih rentang waktu pencarian web">
@@ -3884,6 +4139,26 @@ function renderLiquidityCard(liq) {
     `</div>`
   );
 }
+const agentToggle = document.getElementById("agentToggle");
+let agentEnabled = false;
+if (agentToggle) {
+  agentToggle.addEventListener("click", () => {
+    agentEnabled = !agentEnabled;
+    agentToggle.classList.toggle("active", agentEnabled);
+    agentToggle.setAttribute("aria-pressed", agentEnabled ? "true" : "false");
+    statusLine.textContent = agentEnabled ? "Mode Agent aktif (maks 5 langkah)" : "Siap";
+  });
+}
+function renderAgentTrace(steps) {
+  if (!Array.isArray(steps) || !steps.length) return "";
+  const body = steps.map(st => {
+    const inp = st.input ? `<div style="font-size:11.5px;color:var(--text)"><code>${esc(st.input)}</code></div>` : "";
+    const th = st.thought ? `<div style="color:var(--muted);font-size:12px">${esc(st.thought)}</div>` : "";
+    const obs = st.observation ? `<div class="agent-step-obs">${esc(st.observation)}</div>` : "";
+    return `<div class="agent-step"><div class="agent-step-head"><span>Langkah ${st.step}</span><span class="agent-badge">${esc(st.action)}</span></div>${th}${inp}${obs}</div>`;
+  }).join("");
+  return `<details class="agent-trace"><summary>Agent · ${steps.length} langkah tool</summary><div class="agent-steps">${body}</div></details>`;
+}
 function buildAiHtml(data) {
   const aiIdx = aiStore.length;
   aiStore.push({ reply: data.reply || "", provider: data.provider || "", model: data.model || "", web: data.web || null, liquidity: data.liquidity || null });
@@ -3903,6 +4178,7 @@ function buildAiHtml(data) {
     html += `<div class="web-warn">${data.web.all_exhausted ? "Kuota semua API search habis — toggle Web dimatikan otomatis." : "Pencarian web tidak aktif: " + esc(data.web.note)}</div>`;
   }
   if (data.reasoning) html += `<details class="think"><summary>Langkah berpikir</summary><pre>${esc(data.reasoning)}</pre></details>`;
+  if (data.agent_steps && data.agent_steps.length) html += renderAgentTrace(data.agent_steps);
   if (data.liquidity) html += renderLiquidityCard(data.liquidity);
   html += `<div class="ai-body">${renderMd(data.reply)}</div>`;
   html += `<div class="ai-actions">` +
@@ -4677,12 +4953,13 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
 
   activeAbort = new AbortController();
   setSendBtnState(true);
-  statusLine.textContent = "Memproses...";
+  const useAgent = Boolean(agentEnabled);
+  statusLine.textContent = useAgent ? "Agent bekerja (maks 5 langkah)..." : "Memproses...";
   const targetSessionId = session.id;
   const routeUsed = session.route;
 
   try {
-    const res = await fetch("/api/chat", {
+    const res = await fetch(useAgent ? "/api/agent" : "/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: activeAbort.signal,
@@ -4697,6 +4974,7 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
         web_range: selectedWebRange.id,
         project: getSessionProject(session),
         or_model: routeUsed === "OpenRouter" ? selectedOrModel : "",
+        max_steps: 5,
       }),
     });
     const data = await res.json();
@@ -4711,6 +4989,7 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
       elapsed: data.elapsed,
       web: data.web || null,
       liquidity: data.liquidity || null,
+      agent_steps: Array.isArray(data.agent_steps) ? data.agent_steps : null,
     };
     if (data.web && data.web.status) updateWebToggleUI(data.web.status);
     session.history.push({ role: "assistant", content: data.reply });
@@ -5769,6 +6048,28 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(200, fetch_cloud_url(body.get("url", "")))
             except Exception as e:
                 self._send_json(400, {"error": str(e)})
+            return
+        if self.path == "/api/agent":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                atts = body.get("attachments")
+                if atts is None and body.get("attachment"):
+                    atts = [body.get("attachment")]
+                res = dispatch_agent(
+                    route=body.get("route", "chat"),
+                    messages=body.get("messages", []),
+                    focus=body.get("focus", ""),
+                    attachments=atts,
+                    personal=body.get("personal"),
+                    web_range=str(body.get("web_range") or ""),
+                    project=body.get("project"),
+                    or_model=str(body.get("or_model") or ""),
+                    max_steps=int(body.get("max_steps") or 5),
+                )
+                self._send_json(200, res)
+            except Exception as e:
+                self._send_json(500, {"error": str(e)})
             return
         if self.path != "/api/chat":
             self._send_json(404, {"error": "Not found"})
