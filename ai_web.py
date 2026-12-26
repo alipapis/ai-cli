@@ -1149,6 +1149,8 @@ def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_
                         prov, model, api_key, full_msgs, att_list
                     )
                 record_latency(name, elapsed)
+                if name == "OpenRouter":
+                    OR_MODEL_LATENCY[model] = round(elapsed, 2)
                 return {
                     "provider": name,
                     "model": model,
@@ -1157,6 +1159,7 @@ def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_
                     "elapsed": round(elapsed, 2),
                     "web": web_meta,
                     "liquidity": liq_meta,
+                    "or_latencies": OR_MODEL_LATENCY if name == "OpenRouter" else None,
                 }
             except urllib.error.HTTPError as e:
                 detail = e.read().decode("utf-8", errors="replace")[:200]
@@ -1840,6 +1843,7 @@ HTML_PAGE = r"""<!doctype html>
     border: 1px solid var(--border); color: var(--muted); flex-shrink: 0;
   }
   .dd-tag.free { color: var(--accent); border-color: var(--accent); }
+  .dd-lat { font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }
   .web-toggle.on {
     background: var(--accent); color: var(--accent-ink); border-color: var(--accent);
     font-weight: 600;
@@ -2757,6 +2761,7 @@ let orModels = [{ id: "openrouter/free", name: "Auto Gratis (openrouter/free)", 
 let orModelsLoaded = false;
 let orModelMode = "free"; // "free" | "all"
 let selectedOrModel = "openrouter/free";
+let orLatencyMap = {};
 
 function closeOrModelMenu() {
   if (!orModelMenu || !orModelBtn) return;
@@ -2775,6 +2780,7 @@ async function ensureOrModels() {
     const data = await res.json();
     if (Array.isArray(data.models) && data.models.length) {
       orModels = data.models;
+      if (data.latencies && typeof data.latencies === "object") orLatencyMap = data.latencies;
       orModelsLoaded = true;
     }
   } catch {}
@@ -2793,9 +2799,19 @@ function renderOrModelList() {
     if (!q) return true;
     return m.id.toLowerCase().includes(q) || (m.name || "").toLowerCase().includes(q);
   });
-  if (orModelMode === "free" && q) {
-    items.sort((a, b) => (b.free === a.free ? 0 : (b.free ? 1 : -1)));
-  }
+  items.sort((a, b) => {
+    const aAuto = a.id === "openrouter/free" ? 0 : 1;
+    const bAuto = b.id === "openrouter/free" ? 0 : 1;
+    if (aAuto !== bAuto) return aAuto - bAuto;
+    if (orModelMode === "free" && q && a.free !== b.free) return a.free ? -1 : 1;
+    const la = (orLatencyMap[a.id] ?? a.latency);
+    const lb = (orLatencyMap[b.id] ?? b.latency);
+    const ha = typeof la === "number";
+    const hb = typeof lb === "number";
+    if (ha !== hb) return ha ? -1 : 1;
+    if (ha && hb && la !== lb) return la - lb;
+    return a.id.localeCompare(b.id);
+  });
   if (!items.length) {
     orModelList.innerHTML = `<div style="font-size:12px;color:var(--muted);padding:10px;text-align:center">Model tidak ditemukan.</div>`;
     return;
@@ -2803,7 +2819,8 @@ function renderOrModelList() {
   const shown = items.slice(0, 120);
   orModelList.innerHTML = shown.map(m =>
     `<button type="button" class="dd-item${m.id === selectedOrModel ? " active" : ""}" data-mid="${esc(m.id)}" title="${esc(m.id)}">` +
-    `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(shortOrLabel(m.id))}</span>` +
+    `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0">${esc(shortOrLabel(m.id))}</span>` +
+    ((typeof (orLatencyMap[m.id] ?? m.latency) === "number") ? `<span class="dd-lat">${Number(orLatencyMap[m.id] ?? m.latency).toFixed(2)}s</span>` : "") +
     `<span class="dd-tag${m.free ? " free" : ""}">${m.free ? "Free" : "Paid"}</span></button>`
   ).join("");
   orModelList.querySelectorAll(".dd-item").forEach(btn => {
@@ -4487,7 +4504,7 @@ async function send() {
     const sk = skillsState.find(x => x.cmd === cmdKey);
     if (sk) {
       if (sk.focus) setFocus(sk.focus, false);
-      if (sk.route && Array.from(routeSel.options).some(o => o.value === sk.route)) routeSel.value = sk.route; updateRouteUI();
+      if (["chat", "code"].includes(routeSel.value) && sk.route && Array.from(routeSel.options).some(o => o.value === sk.route)) { routeSel.value = sk.route; updateRouteUI(); }
       if (sk.useWeb && webAvailable) { webEnabled = true; updateWebToggleUI(null); }
       sendContent = sk.prompt.includes("{{input}}")
         ? sk.prompt.replace(/\{\{input\}\}/g, argText || "(gunakan konteks lampiran / pertanyaan umum)")
@@ -4563,6 +4580,7 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Request gagal");
+    if (data.or_latencies && typeof data.or_latencies === "object") { orLatencyMap = data.or_latencies; if (orModelMenu && orModelMenu.classList.contains("open")) renderOrModelList(); }
     const aiItem = {
       type: "ai",
       reply: data.reply,
@@ -5199,7 +5217,9 @@ function syncSkillWebFromInput(val) {
     webEnabled = true;
     updateWebToggleUI(null);
   }
-  if (sk && sk.route && Array.from(routeSel.options).some(o => o.value === sk.route)) {
+  // Hormati provider manual pengguna (Gemini/Groq/Zai/OpenRouter); skill hanya mengubah mode Auto/Code
+  const isManualProvider = !["chat", "code"].includes(routeSel.value);
+  if (!isManualProvider && sk && sk.route && Array.from(routeSel.options).some(o => o.value === sk.route)) {
     routeSel.value = sk.route;
     updateRouteUI();
   }
@@ -5415,12 +5435,23 @@ initApp();
 
 
 OR_MODELS_CACHE = {"ts": 0.0, "models": []}
+OR_MODEL_LATENCY = {}  # {model_id: float seconds (last measured)}
 
 
 def fetch_openrouter_models(force: bool = False):
     now = time.time()
+    def _attach_lat(lst):
+        out_l = []
+        for it in lst:
+            mid = it["id"]
+            lat = OR_MODEL_LATENCY.get(mid)
+            cp = dict(it)
+            cp["latency"] = round(lat, 2) if lat is not None else None
+            out_l.append(cp)
+        out_l.sort(key=lambda x: (x["id"] != "openrouter/free", not x["free"], x["latency"] is None, x["latency"] if x["latency"] is not None else 9999.0, x["id"].lower()))
+        return out_l
     if not force and OR_MODELS_CACHE["models"] and (now - OR_MODELS_CACHE["ts"] < 3600):
-        return {"models": OR_MODELS_CACHE["models"], "cached": True}
+        return {"models": _attach_lat(OR_MODELS_CACHE["models"]), "cached": True, "latencies": OR_MODEL_LATENCY}
     fallback_ids = list(dict.fromkeys(
         PROVIDERS["OpenRouter"]["chat_models"] + PROVIDERS["OpenRouter"]["code_models"]
     ))
@@ -5458,7 +5489,7 @@ def fetch_openrouter_models(force: bool = False):
         out.sort(key=lambda x: (x["id"] != "openrouter/free", not x["free"], x["id"].lower()))
         OR_MODELS_CACHE["ts"] = now
         OR_MODELS_CACHE["models"] = out
-        return {"models": out, "cached": False}
+        return {"models": _attach_lat(out), "cached": False, "latencies": OR_MODEL_LATENCY}
     except Exception:
         if OR_MODELS_CACHE["models"]:
             return {"models": OR_MODELS_CACHE["models"], "cached": True}
