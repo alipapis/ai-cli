@@ -983,7 +983,7 @@ def fetch_liquidity_compare(query: str, web_range: str = ""):
     }
 
 
-def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_web: bool = False, personal=None, search_query: str = "", web_range: str = "", project=None):
+def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_web: bool = False, personal=None, search_query: str = "", web_range: str = "", project=None, or_model: str = ""):
     att_list = _norm_attachments(attachments)
     has_binary = any(a.get("kind") == "binary" for a in att_list)
     has_image = any(a.get("kind") == "image" for a in att_list)
@@ -1134,7 +1134,10 @@ def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_
         if has_image and name in ("Groq", "Zai"):
             errors.append(f"{name}: model teks tidak dukung gambar")
             continue
-        models = prov["code_models"] if mode == "code" else prov["chat_models"]
+        models = list(prov["code_models"] if mode == "code" else prov["chat_models"])
+        pick_or = (or_model or "").strip()
+        if name == "OpenRouter" and pick_or:
+            models = [pick_or] + [m for m in models if m != pick_or]
         for model in models:
             try:
                 if prov["native_gemini"]:
@@ -1821,6 +1824,22 @@ HTML_PAGE = r"""<!doctype html>
     color: var(--accent); font-weight: 600;
   }
   .dd-sub { font-size: 10.5px; color: var(--muted); font-weight: 400; }
+  .dd-wrap.or-model-wrap { display: none; }
+  .dd-wrap.or-model-wrap.show { display: inline-flex; }
+  .dd-btn.or-model-btn { max-width: 148px; }
+  .dd-btn.or-model-btn span:first-child { overflow: hidden; text-overflow: ellipsis; }
+  .dd-search {
+    width: 100%; background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 9px;
+    padding: 6px 9px; font-size: 12px; outline: none; margin-bottom: 6px;
+  }
+  .dd-search:focus { border-color: var(--accent); }
+  .dd-search::placeholder { color: var(--muted); opacity: .82; }
+  .dd-tag {
+    font-size: 10px; font-weight: 600; padding: 1px 5px; border-radius: 6px;
+    border: 1px solid var(--border); color: var(--muted); flex-shrink: 0;
+  }
+  .dd-tag.free { color: var(--accent); border-color: var(--accent); }
   .web-toggle.on {
     background: var(--accent); color: var(--accent-ink); border-color: var(--accent);
     font-weight: 600;
@@ -2280,7 +2299,20 @@ HTML_PAGE = r"""<!doctype html>
               <div class="dd-list" id="webRangeList" role="listbox"></div>
             </div>
           </div>
-          <div class="dd-wrap" id="routeWrap">
+          <div class="dd-wrap or-model-wrap" id="orModelWrap">
+            <button type="button" class="dd-btn or-model-btn" id="orModelBtn" aria-haspopup="listbox" aria-expanded="false" title="Pilih model OpenRouter (gratis / cari berbayar)">
+              <span id="orModelLabel">Auto Gratis</span><span class="dd-caret">▾</span>
+            </button>
+            <div class="dd-menu" id="orModelMenu" role="dialog" aria-label="Pilih model OpenRouter" style="min-width:264px">
+              <div class="dd-tabs" role="tablist">
+                <button type="button" class="dd-tab active" data-ormode="free" role="tab">Gratis</button>
+                <button type="button" class="dd-tab" data-ormode="all" role="tab">Semua</button>
+              </div>
+              <input type="text" class="dd-search" id="orModelSearch" placeholder="Cari model (cth: gemma, claude, gpt)..." autocomplete="off">
+              <div class="dd-list" id="orModelList" role="listbox"></div>
+            </div>
+          </div>
+                    <div class="dd-wrap" id="routeWrap">
             <button type="button" class="dd-btn" id="routeBtn" aria-haspopup="listbox" aria-expanded="false" title="Mode / Provider AI">
               <span id="routeLabel">Auto (Cepat)</span><span class="dd-caret">▾</span>
             </button>
@@ -2715,8 +2747,111 @@ function closeRouteMenu() {
   routeMenu.classList.remove("open");
   routeBtn.setAttribute("aria-expanded", "false");
 }
+const orModelWrap = document.getElementById("orModelWrap");
+const orModelBtn = document.getElementById("orModelBtn");
+const orModelLabel = document.getElementById("orModelLabel");
+const orModelMenu = document.getElementById("orModelMenu");
+const orModelSearch = document.getElementById("orModelSearch");
+const orModelList = document.getElementById("orModelList");
+let orModels = [{ id: "openrouter/free", name: "Auto Gratis (openrouter/free)", free: true, ctx: 0 }];
+let orModelsLoaded = false;
+let orModelMode = "free"; // "free" | "all"
+let selectedOrModel = "openrouter/free";
+
+function closeOrModelMenu() {
+  if (!orModelMenu || !orModelBtn) return;
+  orModelMenu.classList.remove("open");
+  orModelBtn.setAttribute("aria-expanded", "false");
+}
+function shortOrLabel(id) {
+  if (!id || id === "openrouter/free") return "Auto Gratis";
+  const tail = String(id).split("/").pop() || id;
+  return tail.replace(/:free$/, "");
+}
+async function ensureOrModels() {
+  if (orModelsLoaded) return;
+  try {
+    const res = await fetch("/api/openrouter/models");
+    const data = await res.json();
+    if (Array.isArray(data.models) && data.models.length) {
+      orModels = data.models;
+      orModelsLoaded = true;
+    }
+  } catch {}
+  renderOrModelList();
+}
+function renderOrModelList() {
+  if (!orModelList) return;
+  if (orModelMenu) {
+    orModelMenu.querySelectorAll(".dd-tab").forEach(t => {
+      t.classList.toggle("active", t.dataset.ormode === orModelMode);
+    });
+  }
+  const q = (orModelSearch ? orModelSearch.value : "").trim().toLowerCase();
+  let items = orModels.filter(m => {
+    if (orModelMode === "free" && !q && !m.free) return false;
+    if (!q) return true;
+    return m.id.toLowerCase().includes(q) || (m.name || "").toLowerCase().includes(q);
+  });
+  if (orModelMode === "free" && q) {
+    items.sort((a, b) => (b.free === a.free ? 0 : (b.free ? 1 : -1)));
+  }
+  if (!items.length) {
+    orModelList.innerHTML = `<div style="font-size:12px;color:var(--muted);padding:10px;text-align:center">Model tidak ditemukan.</div>`;
+    return;
+  }
+  const shown = items.slice(0, 120);
+  orModelList.innerHTML = shown.map(m =>
+    `<button type="button" class="dd-item${m.id === selectedOrModel ? " active" : ""}" data-mid="${esc(m.id)}" title="${esc(m.id)}">` +
+    `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(shortOrLabel(m.id))}</span>` +
+    `<span class="dd-tag${m.free ? " free" : ""}">${m.free ? "Free" : "Paid"}</span></button>`
+  ).join("");
+  orModelList.querySelectorAll(".dd-item").forEach(btn => {
+    btn.onclick = () => {
+      selectedOrModel = btn.dataset.mid || "openrouter/free";
+      updateOrModelUI();
+      closeOrModelMenu();
+    };
+  });
+}
+function updateOrModelUI() {
+  if (!orModelWrap || !orModelLabel || !routeSel) return;
+  const show = routeSel.value === "OpenRouter";
+  orModelWrap.classList.toggle("show", show);
+  orModelLabel.textContent = shortOrLabel(selectedOrModel);
+  if (orModelBtn) orModelBtn.title = `Model OpenRouter: ${selectedOrModel}`;
+  if (!show) closeOrModelMenu();
+  else ensureOrModels();
+}
+if (orModelBtn && orModelMenu) {
+  orModelBtn.onclick = (e) => {
+    e.stopPropagation();
+    const willOpen = !orModelMenu.classList.contains("open");
+    closeWebRangeMenu();
+    closeRouteMenu();
+    orModelMenu.classList.toggle("open", willOpen);
+    orModelBtn.setAttribute("aria-expanded", String(willOpen));
+    if (willOpen) {
+      ensureOrModels();
+      renderOrModelList();
+      if (orModelSearch) setTimeout(() => orModelSearch.focus(), 20);
+    }
+  };
+  orModelMenu.querySelectorAll(".dd-tab").forEach(tab => {
+    tab.onclick = (e) => {
+      e.stopPropagation();
+      orModelMode = tab.dataset.ormode === "all" ? "all" : "free";
+      renderOrModelList();
+    };
+  });
+  if (orModelSearch) {
+    orModelSearch.oninput = () => renderOrModelList();
+    orModelSearch.onclick = (e) => e.stopPropagation();
+  }
+}
 function updateRouteUI() {
   if (!routeSel || !routeLabel) return;
+  if (typeof updateOrModelUI === "function") updateOrModelUI();
   const opt = routeSel.options[routeSel.selectedIndex];
   routeLabel.textContent = opt ? opt.textContent : "Auto (Cepat)";
   if (routeList) {
@@ -4423,6 +4558,7 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
         search_query: searchQuery || "",
         web_range: selectedWebRange.id,
         project: getSessionProject(session),
+        or_model: routeUsed === "OpenRouter" ? selectedOrModel : "",
       }),
     });
     const data = await res.json();
@@ -5001,6 +5137,7 @@ document.addEventListener("keydown", (e) => {
     closeSlashPop();
     closeWebRangeMenu();
     closeRouteMenu();
+    closeOrModelMenu();
     if (skillsModal.classList.contains("open")) {
       skillsModal.classList.remove("open");
       skillsModal.setAttribute("aria-hidden", "true");
@@ -5016,6 +5153,9 @@ document.addEventListener("pointerdown", (e) => {
   }
   if (routeMenu && routeMenu.classList.contains("open") && !routeWrap.contains(e.target)) {
     closeRouteMenu();
+  }
+  if (orModelMenu && orModelMenu.classList.contains("open") && !orModelWrap.contains(e.target)) {
+    closeOrModelMenu();
   }
 });
 
@@ -5274,6 +5414,57 @@ initApp();
 """
 
 
+OR_MODELS_CACHE = {"ts": 0.0, "models": []}
+
+
+def fetch_openrouter_models(force: bool = False):
+    now = time.time()
+    if not force and OR_MODELS_CACHE["models"] and (now - OR_MODELS_CACHE["ts"] < 3600):
+        return {"models": OR_MODELS_CACHE["models"], "cached": True}
+    fallback_ids = list(dict.fromkeys(
+        PROVIDERS["OpenRouter"]["chat_models"] + PROVIDERS["OpenRouter"]["code_models"]
+    ))
+    fallback = [{"id": mid, "name": mid, "free": True, "ctx": 0} for mid in fallback_ids]
+    try:
+        req = urllib.request.Request(
+            "https://openrouter.ai/api/v1/models",
+            headers={"User-Agent": "AI-Hub-Lokal/1.0", "Accept": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw = json.loads(resp.read().decode("utf-8", errors="replace"))
+        items = raw.get("data") or []
+        out = []
+        seen = set()
+        out.append({"id": "openrouter/free", "name": "Auto Gratis (openrouter/free)", "free": True, "ctx": 0})
+        seen.add("openrouter/free")
+        for m in items:
+            mid = str(m.get("id") or "").strip()
+            if not mid or mid in seen:
+                continue
+            seen.add(mid)
+            pr = m.get("pricing") or {}
+            try:
+                p_in = float(pr.get("prompt", "1") or "1")
+                p_out = float(pr.get("completion", "1") or "1")
+            except (ValueError, TypeError):
+                p_in, p_out = 1.0, 1.0
+            is_free = mid.endswith(":free") or (p_in == 0.0 and p_out == 0.0)
+            out.append({
+                "id": mid,
+                "name": str(m.get("name") or mid).strip()[:80],
+                "free": bool(is_free),
+                "ctx": int(m.get("context_length") or 0),
+            })
+        out.sort(key=lambda x: (x["id"] != "openrouter/free", not x["free"], x["id"].lower()))
+        OR_MODELS_CACHE["ts"] = now
+        OR_MODELS_CACHE["models"] = out
+        return {"models": out, "cached": False}
+    except Exception:
+        if OR_MODELS_CACHE["models"]:
+            return {"models": OR_MODELS_CACHE["models"], "cached": True}
+        return {"models": fallback, "cached": False}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         return
@@ -5297,6 +5488,9 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path.startswith("/api/status"):
             live = "live=1" in self.path
             self._send_json(200, build_status_payload(live=live))
+        elif self.path.startswith("/api/openrouter/models"):
+            force = "refresh=1" in self.path
+            self._send_json(200, fetch_openrouter_models(force=force))
         elif self.path == "/api/sessions":
             self._send_json(200, SESSION_STORE)
         else:
@@ -5383,6 +5577,7 @@ class Handler(BaseHTTPRequestHandler):
                 search_query=body.get("search_query", ""),
                 web_range=str(body.get("web_range") or ""),
                 project=body.get("project"),
+                or_model=str(body.get("or_model") or ""),
             )
             self._send_json(200, res)
         except Exception as e:
