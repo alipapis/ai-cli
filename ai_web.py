@@ -312,7 +312,31 @@ WEB_RANGE_SPECS = {
 
 
 def _resolve_web_range(web_range: str = ""):
-    rid = (web_range or "").strip().lower()
+    raw = (web_range or "").strip()
+    if raw.lower().startswith("q:"):
+        parts = raw.split(":")
+        if len(parts) == 4:
+            q_label = parts[1].strip()[:32]
+            s_str, e_str = parts[2].strip(), parts[3].strip()
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s_str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", e_str):
+                try:
+                    sd = datetime.date.fromisoformat(s_str)
+                    ed = datetime.date.fromisoformat(e_str)
+                    days = max(1, (ed - sd).days)
+                    return {
+                        "id": raw,
+                        "label": q_label,
+                        "time_range": None,
+                        "days": days,
+                        "months": max(1, round(days / 30)),
+                        "recency_minutes": max(1440, (datetime.date.today() - sd).days * 1440),
+                        "start_date": s_str,
+                        "end_date": e_str,
+                    }
+                except ValueError:
+                    return None
+        return None
+    rid = raw.lower()
     if rid not in WEB_RANGE_SPECS:
         return None
     label, native_tr, days, months = WEB_RANGE_SPECS[rid]
@@ -1473,16 +1497,65 @@ HTML_PAGE = r"""<!doctype html>
     transition: background .22s cubic-bezier(.22,1,.36,1), color .22s cubic-bezier(.22,1,.36,1), border-color .22s cubic-bezier(.22,1,.36,1), opacity .22s ease;
   }
   .web-toggle svg { width: 13px; height: 13px; flex-shrink: 0; }
-  .web-range-btn {
-    display: none; align-items: center; justify-content: center;
-    height: 30px; padding: 0 9px; border-radius: 999px;
-    border: 1px solid var(--border); background: var(--bg); color: var(--accent);
-    font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap;
-    flex-shrink: 0; transition: border-color .15s, background .15s, transform .12s;
+  .dd-wrap { position: relative; display: inline-flex; align-items: center; flex-shrink: 0; }
+  .dd-wrap.web-range-wrap { display: none; }
+  .dd-wrap.web-range-wrap.show { display: inline-flex; }
+  .dd-btn {
+    display: inline-flex; align-items: center; justify-content: space-between; gap: 5px;
+    height: 30px; padding: 0 10px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--bg); color: var(--text);
+    font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
+    transition: border-color .15s, background .15s, transform .12s;
   }
-  .web-range-btn.show { display: inline-flex; }
-  .web-range-btn:hover { border-color: var(--accent); background: var(--surface-hover); }
-  .web-range-btn:active { transform: scale(.94); }
+  .dd-btn.web-range-btn { color: var(--accent); font-weight: 600; font-size: 11.5px; padding: 0 9px; }
+  .dd-btn:hover, .dd-btn[aria-expanded="true"] { border-color: var(--accent); background: var(--surface-hover); }
+  .dd-btn:active { transform: scale(.95); }
+  .dd-caret { font-size: 10px; opacity: .75; line-height: 1; }
+  .dd-menu {
+    display: none; position: absolute; bottom: calc(100% + 8px); right: 0; z-index: 45;
+    min-width: 196px; background: var(--sidebar); border: 1px solid var(--border);
+    border-radius: 16px; padding: 6px;
+    box-shadow: 0 12px 30px rgba(0,0,0,.35);
+    transform-origin: bottom right;
+  }
+  html[data-theme="light"] .dd-menu { box-shadow: 0 10px 26px rgba(45,32,20,.14); }
+  .dd-menu.open { display: block; animation: modalPop .14s ease-out; }
+  .dd-tabs {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 10px; padding: 3px; margin-bottom: 6px;
+  }
+  .dd-tab {
+    border: none; background: transparent; color: var(--muted);
+    font-size: 11px; font-weight: 600; padding: 5px 8px; border-radius: 7px;
+    cursor: pointer; transition: background .15s, color .15s;
+  }
+  .dd-tab:hover { color: var(--text); }
+  .dd-tab.active { background: var(--surface-hover); color: var(--accent); }
+  .dd-list {
+    display: flex; flex-direction: column; gap: 2px;
+    max-height: 178px; /* tepat 5 baris */
+    overflow-y: auto; overflow-x: hidden; padding-right: 2px;
+    scrollbar-width: thin; scrollbar-color: var(--muted) transparent;
+  }
+  .dd-list::-webkit-scrollbar { width: 6px; }
+  .dd-list::-webkit-scrollbar-track { background: transparent; }
+  .dd-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; }
+  .dd-list::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+  .dd-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    width: 100%; height: 34px; min-height: 34px; padding: 0 10px;
+    border: 1px solid transparent; border-radius: 10px;
+    background: transparent; color: var(--text);
+    font-size: 12.5px; text-align: left; cursor: pointer;
+    white-space: nowrap; transition: background .12s, color .12s, border-color .12s;
+  }
+  .dd-item:hover { background: var(--surface-hover); }
+  .dd-item.active {
+    background: var(--surface); border-color: var(--accent);
+    color: var(--accent); font-weight: 600;
+  }
+  .dd-sub { font-size: 10.5px; color: var(--muted); font-weight: 400; }
   .web-toggle.on {
     background: var(--accent); color: var(--accent-ink); border-color: var(--accent);
     font-weight: 600;
@@ -1895,8 +1968,27 @@ HTML_PAGE = r"""<!doctype html>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
             <span>Web</span>
           </button>
-          <button type="button" class="web-range-btn" id="webRangeBtn" title="Klik untuk ganti rentang waktu pencarian web (berurutan)">1 mgg</button>
-          <select id="routeSelect" class="route" title="Mode / Provider">
+          <div class="dd-wrap web-range-wrap" id="webRangeWrap">
+            <button type="button" class="dd-btn web-range-btn" id="webRangeBtn" aria-haspopup="listbox" aria-expanded="false" title="Pilih rentang waktu pencarian web">
+              <span id="webRangeLabel">1 mgg</span><span class="dd-caret">▾</span>
+            </button>
+            <div class="dd-menu" id="webRangeMenu" role="dialog" aria-label="Rentang waktu web">
+              <div class="dd-tabs" role="tablist">
+                <button type="button" class="dd-tab active" data-wmode="rolling" role="tab">Mundur</button>
+                <button type="button" class="dd-tab" data-wmode="quarter" role="tab">Kuartal</button>
+              </div>
+              <div class="dd-list" id="webRangeList" role="listbox"></div>
+            </div>
+          </div>
+          <div class="dd-wrap" id="routeWrap">
+            <button type="button" class="dd-btn" id="routeBtn" aria-haspopup="listbox" aria-expanded="false" title="Mode / Provider AI">
+              <span id="routeLabel">Auto (Cepat)</span><span class="dd-caret">▾</span>
+            </button>
+            <div class="dd-menu" id="routeMenu" role="listbox" aria-label="Pilih mode atau provider AI" style="min-width:176px">
+              <div class="dd-list" id="routeList"></div>
+            </div>
+          </div>
+          <select id="routeSelect" class="route" hidden aria-hidden="true" tabindex="-1">
             <option value="chat">Auto (Cepat)</option>
             <option value="code">Code (Kualitas)</option>
             <option value="Gemini">Gemini</option>
@@ -2273,6 +2365,53 @@ const emptyEl = document.getElementById("emptyState");
 const inputEl = document.getElementById("input");
 const sendBtn = document.getElementById("sendBtn");
 const routeSel = document.getElementById("routeSelect");
+const routeWrap = document.getElementById("routeWrap");
+const routeBtn = document.getElementById("routeBtn");
+const routeLabel = document.getElementById("routeLabel");
+const routeMenu = document.getElementById("routeMenu");
+const routeList = document.getElementById("routeList");
+function closeRouteMenu() {
+  if (!routeMenu || !routeBtn) return;
+  routeMenu.classList.remove("open");
+  routeBtn.setAttribute("aria-expanded", "false");
+}
+function updateRouteUI() {
+  if (!routeSel || !routeLabel) return;
+  const opt = routeSel.options[routeSel.selectedIndex];
+  routeLabel.textContent = opt ? opt.textContent : "Auto (Cepat)";
+  if (routeList) {
+    routeList.querySelectorAll(".dd-item").forEach(btn => {
+      btn.classList.toggle("active", btn.dataset.val === routeSel.value);
+    });
+  }
+}
+function renderRouteList() {
+  if (!routeList || !routeSel) return;
+  routeList.innerHTML = Array.from(routeSel.options).map(o =>
+    `<button type="button" class="dd-item${o.value === routeSel.value ? " active" : ""}" data-val="${esc(o.value)}"><span>${esc(o.textContent)}</span></button>`
+  ).join("");
+  routeList.querySelectorAll(".dd-item").forEach(btn => {
+    btn.onclick = () => {
+      routeSel.value = btn.dataset.val;
+      updateRouteUI();
+      if (typeof routeSel.onchange === "function") routeSel.onchange();
+      closeRouteMenu();
+    };
+  });
+  const act = routeList.querySelector(".dd-item.active");
+  if (act) act.scrollIntoView({ block: "nearest" });
+}
+if (routeBtn && routeMenu) {
+  routeBtn.onclick = (e) => {
+    e.stopPropagation();
+    const willOpen = !routeMenu.classList.contains("open");
+    closeWebRangeMenu();
+    routeMenu.classList.toggle("open", willOpen);
+    routeBtn.setAttribute("aria-expanded", String(willOpen));
+    if (willOpen) renderRouteList();
+  };
+}
+updateRouteUI();
 const focusInput = document.getElementById("focusInput");
 const focusBadge = document.getElementById("focusBadge");
 const statusLine = document.getElementById("statusLine");
@@ -2281,43 +2420,113 @@ const statusSummary = document.getElementById("statusSummary");
 const statusModal = document.getElementById("statusModal");
 const searchStatusBody = document.getElementById("searchStatusBody");
 const webToggleBtn = document.getElementById("webToggle");
+const webRangeWrap = document.getElementById("webRangeWrap");
 const webRangeBtn = document.getElementById("webRangeBtn");
+const webRangeLabel = document.getElementById("webRangeLabel");
+const webRangeMenu = document.getElementById("webRangeMenu");
+const webRangeList = document.getElementById("webRangeList");
 const WEB_RANGES = [
-  { id: "1d", label: "Hari ini", full: "Hari ini (24 jam)" },
-  { id: "1w", label: "1 mgg", full: "1 minggu terakhir" },
-  { id: "2w", label: "2 mgg", full: "2 minggu terakhir" },
-  { id: "3w", label: "3 mgg", full: "3 minggu terakhir" },
-  { id: "1m", label: "1 bln", full: "1 bulan terakhir" },
-  { id: "3m", label: "3 bln", full: "3 bulan terakhir" },
-  { id: "6m", label: "6 bln", full: "6 bulan terakhir" },
-  { id: "9m", label: "9 bln", full: "9 bulan terakhir" },
-  { id: "12m", label: "1 thn", full: "1 tahun terakhir" },
-  { id: "15m", label: "1t 3b", full: "1 tahun 3 bulan terakhir" },
-  { id: "18m", label: "1t 6b", full: "1 tahun 6 bulan terakhir" },
-  { id: "21m", label: "1t 9b", full: "1 tahun 9 bulan terakhir" },
-  { id: "24m", label: "2 thn", full: "2 tahun terakhir" },
-  { id: "27m", label: "2t 3b", full: "2 tahun 3 bulan terakhir" },
-  { id: "30m", label: "2t 6b", full: "2 tahun 6 bulan terakhir" },
-  { id: "33m", label: "2t 9b", full: "2 tahun 9 bulan terakhir" },
-  { id: "36m", label: "3 thn", full: "3 tahun terakhir" },
-  { id: "39m", label: "3t 3b", full: "3 tahun 3 bulan terakhir" },
-  { id: "42m", label: "3t 6b", full: "3 tahun 6 bulan terakhir" },
-  { id: "45m", label: "3t 9b", full: "3 tahun 9 bulan terakhir" },
-  { id: "48m", label: "4 thn", full: "4 tahun terakhir" },
+  { id: "1d", label: "Hari ini", full: "24 jam" },
+  { id: "1w", label: "1 mgg", full: "7 hari" },
+  { id: "2w", label: "2 mgg", full: "14 hari" },
+  { id: "3w", label: "3 mgg", full: "21 hari" },
+  { id: "1m", label: "1 bln", full: "30 hari" },
+  { id: "3m", label: "3 bln", full: "91 hari" },
+  { id: "6m", label: "6 bln", full: "182 hari" },
+  { id: "9m", label: "9 bln", full: "273 hari" },
+  { id: "12m", label: "1 thn", full: "12 bulan" },
+  { id: "15m", label: "1t 3b", full: "15 bulan" },
+  { id: "18m", label: "1t 6b", full: "18 bulan" },
+  { id: "21m", label: "1t 9b", full: "21 bulan" },
+  { id: "24m", label: "2 thn", full: "24 bulan" },
+  { id: "27m", label: "2t 3b", full: "27 bulan" },
+  { id: "30m", label: "2t 6b", full: "30 bulan" },
+  { id: "33m", label: "2t 9b", full: "33 bulan" },
+  { id: "36m", label: "3 thn", full: "36 bulan" },
+  { id: "39m", label: "3t 3b", full: "39 bulan" },
+  { id: "42m", label: "3t 6b", full: "42 bulan" },
+  { id: "45m", label: "3t 9b", full: "45 bulan" },
+  { id: "48m", label: "4 thn", full: "48 bulan" },
 ];
-let webRangeIdx = 1; // default: 1 minggu
-function updateWebRangeUI() {
-  if (!webRangeBtn) return;
-  const r = WEB_RANGES[webRangeIdx] || WEB_RANGES[1];
-  webRangeBtn.textContent = r.label;
-  webRangeBtn.title = `Rentang web: ${r.full} · Klik untuk lanjut (${webRangeIdx + 1}/${WEB_RANGES.length})`;
-  webRangeBtn.classList.toggle("show", webEnabled && webAvailable);
+function buildQuarterRanges() {
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`;
+  let y = now.getFullYear();
+  let q = Math.floor(now.getMonth() / 3) + 1;
+  const spans = { 1: ["01-01","03-31","Jan–Mar"], 2: ["04-01","06-30","Apr–Jun"], 3: ["07-01","09-30","Jul–Sep"], 4: ["10-01","12-31","Okt–Des"] };
+  const out = [];
+  for (let i = 0; i < 16; i++) {
+    const [sm, em, txt] = spans[q];
+    const sDate = `${y}-${sm}`;
+    let eDate = `${y}-${em}`;
+    if (eDate > todayIso) eDate = todayIso;
+    const lbl = `Q${q} ${y}`;
+    out.push({ id: `q:${lbl}:${sDate}:${eDate}`, label: lbl, full: `${txt} ${i === 0 ? "(berjalan)" : ""}`.trim(), rangeTxt: `${sDate} s/d ${eDate}` });
+    q--;
+    if (q < 1) { q = 4; y--; }
+  }
+  return out;
 }
-if (webRangeBtn) {
-  webRangeBtn.onclick = () => {
-    webRangeIdx = (webRangeIdx + 1) % WEB_RANGES.length;
-    updateWebRangeUI();
+const QUARTER_RANGES = buildQuarterRanges();
+let webRangeMode = "rolling"; // "rolling" | "quarter"
+let selectedWebRange = WEB_RANGES[1]; // default: 1 minggu
+
+function closeWebRangeMenu() {
+  if (!webRangeMenu || !webRangeBtn) return;
+  webRangeMenu.classList.remove("open");
+  webRangeBtn.setAttribute("aria-expanded", "false");
+}
+function renderWebRangeList() {
+  if (!webRangeList) return;
+  const items = webRangeMode === "quarter" ? QUARTER_RANGES : WEB_RANGES;
+  if (webRangeMenu) {
+    webRangeMenu.querySelectorAll(".dd-tab").forEach(t => {
+      t.classList.toggle("active", t.dataset.wmode === webRangeMode);
+    });
+  }
+  webRangeList.innerHTML = items.map(it =>
+    `<button type="button" class="dd-item${it.id === selectedWebRange.id ? " active" : ""}" data-rid="${esc(it.id)}">` +
+    `<span>${esc(it.label)}</span><span class="dd-sub">${esc(it.full)}</span></button>`
+  ).join("");
+  webRangeList.querySelectorAll(".dd-item").forEach(btn => {
+    btn.onclick = () => {
+      const found = items.find(x => x.id === btn.dataset.rid);
+      if (found) {
+        selectedWebRange = found;
+        updateWebRangeUI();
+      }
+      closeWebRangeMenu();
+    };
+  });
+  const act = webRangeList.querySelector(".dd-item.active");
+  if (act) act.scrollIntoView({ block: "nearest" });
+}
+function updateWebRangeUI() {
+  if (!webRangeWrap || !webRangeBtn) return;
+  if (webRangeLabel) webRangeLabel.textContent = selectedWebRange.label;
+  webRangeBtn.title = selectedWebRange.rangeTxt
+    ? `Rentang web: ${selectedWebRange.label} (${selectedWebRange.rangeTxt})`
+    : `Rentang web: ${selectedWebRange.label} (${selectedWebRange.full})`;
+  const show = webEnabled && webAvailable;
+  webRangeWrap.classList.toggle("show", show);
+  if (!show) closeWebRangeMenu();
+}
+if (webRangeBtn && webRangeMenu) {
+  webRangeBtn.onclick = (e) => {
+    e.stopPropagation();
+    const willOpen = !webRangeMenu.classList.contains("open");
+    if (typeof closeRouteMenu === "function") closeRouteMenu();
+    webRangeMenu.classList.toggle("open", willOpen);
+    webRangeBtn.setAttribute("aria-expanded", String(willOpen));
+    if (willOpen) renderWebRangeList();
   };
+  webRangeMenu.querySelectorAll(".dd-tab").forEach(tab => {
+    tab.onclick = (e) => {
+      e.stopPropagation();
+      webRangeMode = tab.dataset.wmode === "quarter" ? "quarter" : "rolling";
+      renderWebRangeList();
+    };
+  });
 }
 let webEnabled = false;
 let webAvailable = false;
@@ -2526,7 +2735,7 @@ function hydrateState(st) {
     const cur = getActiveSession();
     if (cur) {
       setFocus(cur.focus || "", false);
-      routeSel.value = cur.route || "chat";
+      routeSel.value = cur.route || "chat"; updateRouteUI();
       statusLine.textContent = cur.title;
     }
     renderTabs();
@@ -2850,7 +3059,7 @@ window.retryLastError = (useAuto) => {
   if (!retrySend) return;
   s.items.pop();
   if (useAuto) {
-    routeSel.value = "chat";
+    routeSel.value = "chat"; updateRouteUI();
     s.route = "chat";
   }
   renderActiveSession();
@@ -2922,7 +3131,7 @@ function switchSession(id) {
   }
   activeId = s.id;
   setFocus(s.focus || "", false);
-  routeSel.value = s.route || "chat";
+  routeSel.value = s.route || "chat"; updateRouteUI();
   renderTabs();
   swapSessionView(renderActiveSession);
   statusLine.textContent = s.title;
@@ -3719,7 +3928,7 @@ async function send() {
     const sk = skillsState.find(x => x.cmd === cmdKey);
     if (sk) {
       if (sk.focus) setFocus(sk.focus, false);
-      if (sk.route && Array.from(routeSel.options).some(o => o.value === sk.route)) routeSel.value = sk.route;
+      if (sk.route && Array.from(routeSel.options).some(o => o.value === sk.route)) routeSel.value = sk.route; updateRouteUI();
       if (sk.useWeb && webAvailable) { webEnabled = true; updateWebToggleUI(null); }
       sendContent = sk.prompt.includes("{{input}}")
         ? sk.prompt.replace(/\{\{input\}\}/g, argText || "(gunakan konteks lampiran / pertanyaan umum)")
@@ -3788,7 +3997,7 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
         use_web: webEnabled && webAvailable,
         personal: personalState,
         search_query: searchQuery || "",
-        web_range: (WEB_RANGES[webRangeIdx] || WEB_RANGES[1]).id,
+        web_range: selectedWebRange.id,
       }),
     });
     const data = await res.json();
@@ -4350,6 +4559,8 @@ function closeSlashPop() {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     closeSlashPop();
+    closeWebRangeMenu();
+    closeRouteMenu();
     if (skillsModal.classList.contains("open")) {
       skillsModal.classList.remove("open");
       skillsModal.setAttribute("aria-hidden", "true");
@@ -4357,9 +4568,15 @@ document.addEventListener("keydown", (e) => {
   }
 });
 document.addEventListener("pointerdown", (e) => {
-  if (!slashPop.classList.contains("open")) return;
-  if (slashPop.contains(e.target) || e.target === inputEl) return;
-  closeSlashPop();
+  if (slashPop.classList.contains("open") && !slashPop.contains(e.target) && e.target !== inputEl) {
+    closeSlashPop();
+  }
+  if (webRangeMenu && webRangeMenu.classList.contains("open") && !webRangeWrap.contains(e.target)) {
+    closeWebRangeMenu();
+  }
+  if (routeMenu && routeMenu.classList.contains("open") && !routeWrap.contains(e.target)) {
+    closeRouteMenu();
+  }
 });
 
 // Slash command autocomplete popover (keyboard + mouse)
@@ -4374,6 +4591,7 @@ function updateSlashActive() {
 }
 inputEl.addEventListener("input", () => {
   const val = inputEl.value;
+  syncSkillWebFromInput(val);
   if (val.startsWith("/") && !val.includes(" ") && skillsState.length) {
     const q = val.slice(1).toLowerCase();
     slashMatches = skillsState.filter(s => s.cmd.includes(q) || s.name.toLowerCase().includes(q));
@@ -4392,8 +4610,23 @@ inputEl.addEventListener("input", () => {
   slashMatches = [];
   slashPop.classList.remove("open");
 });
+function syncSkillWebFromInput(val) {
+  const m = String(val || "").match(/^\/([a-z0-9-]+)\s/i);
+  if (!m) return;
+  const cmd = m[1].toLowerCase();
+  const sk = skillsState.find(s => s.cmd.toLowerCase() === cmd);
+  if (sk && sk.useWeb && webAvailable && !webEnabled) {
+    webEnabled = true;
+    updateWebToggleUI(null);
+  }
+  if (sk && sk.route && Array.from(routeSel.options).some(o => o.value === sk.route)) {
+    routeSel.value = sk.route;
+    updateRouteUI();
+  }
+}
 window.pickSlash = (cmd) => {
   inputEl.value = `/${cmd} `;
+  syncSkillWebFromInput(inputEl.value);
   slashMatches = [];
   slashPop.classList.remove("open");
   inputEl.focus();
