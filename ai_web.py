@@ -895,6 +895,7 @@ HTML_PAGE = r"""<!doctype html>
 <style>
   :root,
   html[data-theme="dark"] {
+    color-scheme: dark;
     --bg: #1b1815;
     --sidebar: #221e1a;
     --surface: #28231e;
@@ -919,6 +920,7 @@ HTML_PAGE = r"""<!doctype html>
     --logo-core: #e8e0d5;
   }
   html[data-theme="light"] {
+    color-scheme: light;
     --bg: #f5efe4;
     --sidebar: #ece3d3;
     --surface: #e7ddcb;
@@ -1250,9 +1252,26 @@ HTML_PAGE = r"""<!doctype html>
   }
   .theme-btn:hover { border-color: var(--accent); background: var(--surface-hover); }
   .head-title { font-size: 13.5px; color: var(--muted); }
-  #chat { flex: 1; overflow-y: auto; padding: 20px 18px 26px; scroll-behavior: smooth; }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+  *::-webkit-scrollbar { width: 8px; height: 8px; }
+  *::-webkit-scrollbar-track { background: transparent; }
+  *::-webkit-scrollbar-thumb {
+    background: var(--border);
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  *::-webkit-scrollbar-thumb:hover { background: var(--muted); border: 2px solid transparent; background-clip: padding-box; }
+  *::-webkit-scrollbar-corner { background: transparent; }
+  #chat {
+    flex: 1; overflow-y: auto; overflow-x: hidden;
+    padding: 20px 18px 26px; scroll-behavior: smooth; min-width: 0;
+  }
   .wrap {
-    max-width: 780px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px;
+    width: 100%; max-width: 780px; min-width: 0; margin: 0 auto; display: flex; flex-direction: column; gap: 22px;
     opacity: 1; transform: translateY(0);
     transition: opacity .18s ease, transform .22s cubic-bezier(.22,1,.36,1);
   }
@@ -1404,18 +1423,17 @@ HTML_PAGE = r"""<!doctype html>
   }
   .cite-link::after {
     content: attr(data-url-tip);
-    position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 30;
+    display: none;
+    position: absolute; right: 0; left: auto; bottom: calc(100% + 6px); z-index: 30;
     background: var(--bg); color: var(--text); border: 1px solid var(--border);
     border-radius: 9px; padding: 5px 9px; font-size: 11px; font-weight: 400;
-    white-space: nowrap; max-width: 300px; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; max-width: min(300px, 85vw); overflow: hidden; text-overflow: ellipsis;
     box-shadow: 0 8px 20px rgba(0,0,0,.28);
-    opacity: 0; visibility: hidden; pointer-events: none;
-    transform: translateY(3px);
-    transition: opacity .16s ease, transform .16s ease, visibility .16s ease;
+    pointer-events: none;
   }
   @media (hover: hover) and (pointer: fine) {
     .cite-link:hover { border-color: var(--accent) !important; background: var(--bg); }
-    .cite-link:hover::after { opacity: 1; visibility: visible; transform: translateY(0); }
+    .cite-link:hover::after { display: block; }
   }
   .web-warn {
     margin: 0 0 8px 0; font-size: 12px; color: var(--warn, var(--accent));
@@ -4186,14 +4204,24 @@ skillsModal.onclick = (e) => {
     skillsModal.setAttribute("aria-hidden", "true");
   }
 };
+function closeSlashPop() {
+  slashMatches = [];
+  slashActiveIdx = 0;
+  slashPop.classList.remove("open");
+}
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
-    slashPop.classList.remove("open");
+    closeSlashPop();
     if (skillsModal.classList.contains("open")) {
       skillsModal.classList.remove("open");
       skillsModal.setAttribute("aria-hidden", "true");
     }
   }
+});
+document.addEventListener("pointerdown", (e) => {
+  if (!slashPop.classList.contains("open")) return;
+  if (slashPop.contains(e.target) || e.target === inputEl) return;
+  closeSlashPop();
 });
 
 // Slash command autocomplete popover (keyboard + mouse)
