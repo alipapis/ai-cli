@@ -848,6 +848,17 @@ def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_
         rng_info = _resolve_web_range(web_range)
         rng_text = f" | Rentang user: {rng_info['label']} ({rng_info['start_date']} s/d {rng_info['end_date']})" if rng_info else ""
         if s_prov and s_results:
+            def _date_key(r):
+                d = str(r.get("date") or "").strip()
+                m = re.search(r"(\d{4}-\d{2}-\d{2})", d)
+                return m.group(1) if m else "0000-00-00"
+            is_long_span = bool(rng_info and rng_info.get("days", 0) > 95)
+            # Urutkan kredibilitas dulu, lalu tanggal terbaru di dalam tier yang sama
+            s_results = sorted(s_results, key=lambda r: (r.get("tier", 3), _date_key(r) == "0000-00-00"))
+            s_results = sorted(s_results, key=lambda r: (_date_key(r), -(r.get("tier", 3))), reverse=True)
+            if is_long_span:
+                # Untuk rentang panjang (>3 bln), prioritaskan tier sumber primer/mainstream
+                s_results = sorted(s_results, key=lambda r: (r.get("tier", 3), _date_key(r) == "0000-00-00"))
             verif = _assess_verification(s_results)
             today_str = datetime.date.today().isoformat()
             ctx_lines = [
@@ -871,7 +882,13 @@ def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_
                 "(a) **Kesimpulan Dampak & Alasan Logis** yang menjelaskan MENGAPA kesimpulan ditarik dari keterkaitan berita-berita yang dikutip (bukan kesimpulan kosong); "
                 "(b) **Rekomendasi Aksi (Dampak Positif & Negatif)** dalam 5 lapis ringkas: "
                 "**Individu/Rumah Tangga**, **Bisnis/Industri & Pasar**, **Negara**, **Global**, dan **Indikator Pantauan** (1-3 angka/jadwal rilis penentu arah berikutnya). "
-                "Jika rentang waktu belum mencakup data kuartalan/tahunan resmi dari lembaga primer, sebutkan keterbatasan itu secara singkat."
+                "Jika rentang waktu belum mencakup data kuartalan/tahunan resmi dari lembaga primer, sebutkan keterbatasan itu secara singkat. "
+                "7) PEMBOBOTAN WAKTU BERBASIS PERAN: "
+                + (
+                    "Karena rentang yang dipilih >3 bulan (menengah/panjang atau kuartal berjenjang), gunakan data/berita TERBARU untuk menentukan status & angka terkini (menggantikan angka lama yang sudah kedaluwarsa), namun tetap beri bobot penting pada laporan primer & peristiwa kunci periode lama sebagai pemicu struktural, siklus, atau efek tunda (lag effect)."
+                    if is_long_span else
+                    "Karena rentang yang dipilih pendek (<=3 bulan), beri bobot utama pada berita/data bertanggal paling baru dan tandai bila ada sumber lama yang sudah tidak mencerminkan kondisi saat ini."
+                )
             )
             sys_prompt = sys_prompt + "\n\n" + "\n".join(ctx_lines)
             web_meta = {
@@ -1972,7 +1989,7 @@ HTML_PAGE = r"""<!doctype html>
             <button type="button" class="dd-btn web-range-btn" id="webRangeBtn" aria-haspopup="listbox" aria-expanded="false" title="Pilih rentang waktu pencarian web">
               <span id="webRangeLabel">1 mgg</span><span class="dd-caret">▾</span>
             </button>
-            <div class="dd-menu" id="webRangeMenu" role="dialog" aria-label="Rentang waktu web">
+            <div class="dd-menu" id="webRangeMenu" role="dialog" aria-label="Rentang waktu web" style="min-width:236px">
               <div class="dd-tabs" role="tablist">
                 <button type="button" class="dd-tab active" data-wmode="rolling" role="tab">Mundur</button>
                 <button type="button" class="dd-tab" data-wmode="quarter" role="tab">Kuartal</button>
@@ -2453,15 +2470,19 @@ function buildQuarterRanges() {
   const todayIso = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`;
   let y = now.getFullYear();
   let q = Math.floor(now.getMonth() / 3) + 1;
-  const spans = { 1: ["01-01","03-31","Jan–Mar"], 2: ["04-01","06-30","Apr–Jun"], 3: ["07-01","09-30","Jul–Sep"], 4: ["10-01","12-31","Okt–Des"] };
+  const starts = { 1: ["01-01","Jan"], 2: ["04-01","Apr"], 3: ["07-01","Jul"], 4: ["10-01","Okt"] };
   const out = [];
   for (let i = 0; i < 16; i++) {
-    const [sm, em, txt] = spans[q];
+    const [sm, mName] = starts[q];
     const sDate = `${y}-${sm}`;
-    let eDate = `${y}-${em}`;
-    if (eDate > todayIso) eDate = todayIso;
-    const lbl = `Q${q} ${y}`;
-    out.push({ id: `q:${lbl}:${sDate}:${eDate}`, label: lbl, full: `${txt} ${i === 0 ? "(berjalan)" : ""}`.trim(), rangeTxt: `${sDate} s/d ${eDate}` });
+    const eDate = todayIso;
+    const lbl = `Q${q} ${y} → kini`;
+    out.push({
+      id: `q:${lbl}:${sDate}:${eDate}`,
+      label: lbl,
+      full: `${mName} ${y}–kini`,
+      rangeTxt: `${sDate} s/d ${eDate}`,
+    });
     q--;
     if (q < 1) { q = 4; y--; }
   }
@@ -2600,6 +2621,14 @@ const DEFAULT_SKILLS = [
     route: "code",
     useWeb: false,
     prompt: "Periksa kode/lampiran berikut untuk mencari bug, celah logika, atau potensi performa. Berikan perbaikan hanya pada bagian yang bermasalah beserta alasan singkatnya. {{input}}"
+  },
+  {
+    cmd: "analisa-aset",
+    name: "Analisa Aset (Kripto/Saham)",
+    focus: "ekonomi + keuangan + pasar",
+    route: "chat",
+    useWeb: true,
+    prompt: "Lakukan analisa mendalam terhadap aset berikut sesuai rentang waktu yang dipilih (dan lampiran chart/PDF jika ada): {{input}}. Gunakan format terstruktur: (1) Data Terverifikasi — cantumkan hanya angka yang benar-benar ada di sumber/lampiran beserta link [Selengkapnya](URL); jika harga/laporan resmi tidak tersedia, tulis 'Tidak ada data terverifikasi'. (2) Katalis Makro & Fundamental — pisahkan faktor jangka pendek (berita/sentimen) dan struktural (kinerja kuartalan, likuiditas, ETF/on-chain untuk kripto, atau valuasi & laporan keuangan untuk saham). (3) Skenario Bullish vs Bearish + Risiko Utama secara berimbang. (4) Keputusan Bersyarat — status objektif (akumulasi bertahap / pantau / tunggu konfirmasi / hindari) lengkap dengan pemicu konfirmasi dan syarat batal (invalidation), bukan perintah beli/jual mutlak. (5) Indikator Pantauan — 2-3 metrik atau jadwal rilis berikutnya yang menentukan skenario."
   }
 ];
 let skillsState = DEFAULT_SKILLS.map(s => ({ ...s }));
