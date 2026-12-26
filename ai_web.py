@@ -1297,6 +1297,56 @@ def _run_agent_tool(action: str, tool_input: str, web_range: str = ""):
     return f"Tool tidak dikenal: '{act}'. Pilihan: web_search, fetch_url, calc, market_compare.", {}
 
 
+def transcribe_audio_groq(audio_b64: str, mime_type: str = "audio/webm", filename: str = "voice.webm"):
+    """Transkripsi suara fallback memakai Groq Whisper (whisper-large-v3-turbo)."""
+    import base64
+    api_key = os.environ.get("GROQ_API_KEY", "").strip()
+    if not api_key:
+        return {"error": "GROQ_API_KEY belum diset untuk fallback transkripsi suara."}
+    raw_b64 = str(audio_b64 or "").strip()
+    if not raw_b64:
+        return {"error": "Data audio kosong."}
+    try:
+        audio_bytes = base64.b64decode(raw_b64)
+    except Exception:
+        return {"error": "Format base64 audio tidak valid."}
+    if len(audio_bytes) > 10 * 1024 * 1024:
+        return {"error": "Ukuran rekaman terlalu besar (maks 10 MB)."}
+    safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", str(filename or "voice.webm"))[:60]
+    safe_mime = str(mime_type or "audio/webm").split(";")[0].strip() or "audio/webm"
+    boundary = "----AIHubVoiceBoundary9x7k"
+    parts = []
+    def _field(name, val):
+        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{val}\r\n".encode("utf-8"))
+    _field("model", "whisper-large-v3-turbo")
+    _field("language", "id")
+    parts.append(
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{safe_name}\"\r\n"
+        f"Content-Type: {safe_mime}\r\n\r\n".encode("utf-8")
+        + audio_bytes
+        + f"\r\n--{boundary}--\r\n".encode("utf-8")
+    )
+    body = b"".join(parts)
+    req = urllib.request.Request(
+        "https://api.groq.com/openai/v1/audio/transcriptions",
+        data=body,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return {"text": str(data.get("text") or "").strip(), "provider": "Groq Whisper"}
+    except urllib.error.HTTPError as e:
+        err = e.read().decode("utf-8", "ignore")[:300]
+        return {"error": f"Groq Whisper HTTP {e.code}: {err}"}
+    except Exception as e:
+        return {"error": f"Gagal transkripsi: {e}"}
+
+
 def dispatch_agent(
     route: str,
     messages: list,
@@ -1307,10 +1357,11 @@ def dispatch_agent(
     project=None,
     or_model: str = "",
     max_steps: int = 5,
+    custom_instructions: str = "",
 ):
-    """Loop ReAct ringan (maks 5 langkah) berbasis dispatch_chat()."""
+    """Loop ReAct ringan (default 5, maks 20 langkah) berbasis dispatch_chat()."""
     t0 = time.time()
-    max_steps = max(1, min(int(max_steps or 5), 5))
+    max_steps = max(1, min(int(max_steps or 5), 20))
     agent_rules = (
         "Kamu berjalan dalam mode AGENT (ReAct). Kamu memiliki 4 tool aman:\n"
         "- web_search: cari info/berita terbaru di internet (input: query pencarian singkat).\n"
@@ -1323,8 +1374,10 @@ def dispatch_agent(
         "Jangan mengarang hasil tool. Gunakan paling banyak " + str(max_steps) + " langkah."
     )
     proj_merged = dict(project) if isinstance(project, dict) else {}
+    custom_ag = str(custom_instructions or "").strip()
+    combined_agent = (agent_rules + ("\n\nINSTRUKSI KHUSUS AGENT DARI PENGGUNA:\n" + custom_ag if custom_ag else "")).strip()
     existing_inst = str(proj_merged.get("instructions") or "").strip()
-    proj_merged["instructions"] = (existing_inst + "\n\n" + agent_rules).strip() if existing_inst else agent_rules
+    proj_merged["instructions"] = (existing_inst + "\n\n" + combined_agent).strip() if existing_inst else combined_agent
 
     work_msgs = [dict(m) for m in (messages or [])]
     steps = []
@@ -2156,6 +2209,51 @@ HTML_PAGE = r"""<!doctype html>
   .agent-step-head { display: flex; align-items: center; gap: 6px; font-weight: 600; margin-bottom: 3px; color: var(--text); }
   .agent-badge { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--accent-soft, rgba(217,171,115,.15)); color: var(--accent); border: 1px solid var(--accent); }
   .agent-step-obs { margin-top: 4px; color: var(--muted); font-size: 11.5px; white-space: pre-wrap; word-break: break-word; max-height: 110px; overflow-y: auto; }
+  .active-chip-bar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+    margin: 0 4px 6px; min-height: 0;
+  }
+  .active-chip-bar:empty { display: none; margin: 0; }
+  .mode-chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 500;
+    background: var(--surface); border: 1px solid var(--accent); color: var(--accent);
+    line-height: 1.3;
+  }
+  .mode-chip .chip-x {
+    background: none; border: none; color: inherit; cursor: pointer;
+    font-size: 13px; line-height: 1; padding: 0 2px; opacity: .75;
+  }
+  .mode-chip .chip-x:hover { opacity: 1; }
+  .active-chip-bar .web-range-wrap,
+  .active-chip-bar .or-model-wrap { display: none; }
+  .active-chip-bar .web-range-wrap.show,
+  .active-chip-bar .or-model-wrap.show { display: inline-flex; }
+  .active-chip-bar .dd-btn {
+    padding: 3px 9px; font-size: 12px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--border);
+  }
+  .mic-btn {
+    width: 34px; height: 34px; border-radius: 50%; border: none;
+    background: transparent; color: var(--muted); cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+    flex-shrink: 0; transition: background .15s, color .15s;
+  }
+  .mic-btn:hover { background: var(--surface-hover); color: var(--text); }
+  .mic-btn svg { width: 18px; height: 18px; }
+  .mic-btn.recording {
+    color: #fff; background: #d9534f;
+    animation: micPulse 1.1s infinite ease-in-out;
+  }
+  @keyframes micPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .75; transform: scale(1.06); } }
+  .menu-toggle-pill {
+    margin-left: auto; font-size: 10.5px; font-weight: 700;
+    padding: 2px 7px; border-radius: 999px;
+    border: 1px solid var(--border); color: var(--muted);
+  }
+  .menu-toggle-pill.on { border-color: var(--accent); color: var(--accent); background: var(--surface-hover); }
+  .set-num-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+  .set-num-row input[type="number"] { width: 88px; }
   .web-sources a { color: var(--accent); text-decoration: none; }
   .web-sources a:hover { text-decoration: underline; }
   .ai-body a { color: var(--accent); text-decoration: none; border-bottom: 1px dotted var(--accent); }
@@ -2562,31 +2660,11 @@ HTML_PAGE = r"""<!doctype html>
       <div class="composer-wrap">
         <div id="slashPop" class="slash-pop" role="listbox" aria-label="Pilih skill"></div>
         <div id="fileTray" class="file-tray"></div>
-        <div class="composer">
-          <input type="file" id="fileInput" multiple hidden>
-          <div class="attach-wrap" id="attachWrap">
-            <button class="icon-btn attach-btn" id="attachBtn" title="Tambahkan file" aria-expanded="false">＋</button>
-            <div class="attach-menu" id="attachMenu" role="menu">
-              <button class="menu-item" id="menuUploadLocal" role="menuitem">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
-                <span>Upload file<span class="menu-sub">Perangkat lokal (foto, PDF, kode, teks)</span></span>
-              </button>
-              <div class="menu-sep"></div>
-              <button class="menu-item" id="menuUploadCloud" role="menuitem">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
-                <span>Upload dari Cloud<span class="menu-sub">Tautan publik Drive, Docs, GitHub, URL</span></span>
-              </button>
-            </div>
-          </div>
-          <textarea id="input" rows="1" placeholder="Tulis pesan... (Enter kirim, Shift+Enter baris baru)"></textarea>
-          <button type="button" class="web-toggle" id="webToggle" title="Pencarian web (Tavily → TinySearch)" aria-pressed="false">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        <div id="activeChipBar" class="active-chip-bar">
+          <span class="mode-chip" id="webActiveChip" style="display:none">
             <span>Web</span>
-          </button>
-          <button type="button" class="web-toggle" id="agentToggle" title="Mode Agent (ReAct loop: web_search, fetch_url, calc, market_compare)" aria-pressed="false">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/><circle cx="12" cy="12" r="4"/></svg>
-            <span>Agent</span>
-          </button>
+            <button type="button" class="chip-x" id="webChipOff" title="Matikan pencarian web">×</button>
+          </span>
           <div class="dd-wrap web-range-wrap" id="webRangeWrap">
             <button type="button" class="dd-btn web-range-btn" id="webRangeBtn" aria-haspopup="listbox" aria-expanded="false" title="Pilih rentang waktu pencarian web">
               <span id="webRangeLabel">1 mgg</span><span class="dd-caret">▾</span>
@@ -2599,6 +2677,10 @@ HTML_PAGE = r"""<!doctype html>
               <div class="dd-list" id="webRangeList" role="listbox"></div>
             </div>
           </div>
+          <span class="mode-chip" id="agentActiveChip" style="display:none">
+            <span id="agentChipLabel">Agent · maks 5</span>
+            <button type="button" class="chip-x" id="agentChipOff" title="Matikan mode Agent">×</button>
+          </span>
           <div class="dd-wrap or-model-wrap" id="orModelWrap">
             <button type="button" class="dd-btn or-model-btn" id="orModelBtn" aria-haspopup="listbox" aria-expanded="false" title="Pilih model OpenRouter (gratis / cari berbayar)">
               <span id="orModelLabel">Auto Gratis</span><span class="dd-caret">▾</span>
@@ -2612,7 +2694,35 @@ HTML_PAGE = r"""<!doctype html>
               <div class="dd-list" id="orModelList" role="listbox"></div>
             </div>
           </div>
-                    <div class="dd-wrap" id="routeWrap">
+        </div>
+        <div class="composer">
+          <input type="file" id="fileInput" multiple hidden>
+          <div class="attach-wrap" id="attachWrap">
+            <button class="icon-btn attach-btn" id="attachBtn" title="Tambah file atau mode" aria-expanded="false">＋</button>
+            <div class="attach-menu" id="attachMenu" role="menu">
+              <button class="menu-item" id="menuUploadLocal" role="menuitem">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                <span>Upload file<span class="menu-sub">Perangkat lokal (foto, PDF, kode, teks)</span></span>
+              </button>
+              <button class="menu-item" id="menuUploadCloud" role="menuitem">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
+                <span>Upload dari Cloud<span class="menu-sub">Tautan publik Drive, Docs, GitHub, URL</span></span>
+              </button>
+              <div class="menu-sep"></div>
+              <button type="button" class="menu-item" id="webToggle" role="menuitemcheckbox" aria-pressed="false" aria-checked="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                <span>Web Search<span class="menu-sub">Cari info terbaru (Tavily → TinySearch)</span></span>
+                <span class="menu-toggle-pill" id="webMenuPill">OFF</span>
+              </button>
+              <button type="button" class="menu-item" id="agentToggle" role="menuitemcheckbox" aria-pressed="false" aria-checked="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/><circle cx="12" cy="12" r="4"/></svg>
+                <span>Mode Agent<span class="menu-sub">ReAct loop (cari, baca URL, hitung, pasar)</span></span>
+                <span class="menu-toggle-pill" id="agentMenuPill">OFF</span>
+              </button>
+            </div>
+          </div>
+          <textarea id="input" rows="1" placeholder="Tulis pesan..."></textarea>
+          <div class="dd-wrap" id="routeWrap">
             <button type="button" class="dd-btn" id="routeBtn" aria-haspopup="listbox" aria-expanded="false" title="Mode / Provider AI">
               <span id="routeLabel">Auto (Cepat)</span><span class="dd-caret">▾</span>
             </button>
@@ -2628,6 +2738,9 @@ HTML_PAGE = r"""<!doctype html>
             <option value="Zai">Z.ai</option>
             <option value="OpenRouter">OpenRouter</option>
           </select>
+          <button type="button" class="mic-btn" id="micBtn" title="Input suara (Web Speech → fallback Groq Whisper)" aria-label="Input suara">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="21"/><line x1="8" y1="21" x2="16" y2="21"/></svg>
+          </button>
           <button class="send-btn" id="sendBtn" title="Kirim">↑</button>
         </div>
         <div class="disclaimer">AI Hub Lokal adalah AI dan dapat membuat kesalahan.</div>
@@ -2741,17 +2854,6 @@ HTML_PAGE = r"""<!doctype html>
 
       <!-- MENU UTAMA (Diurutkan dari dampak terbesar di atas ke data/output di bawah) -->
       <div class="set-view active" id="setViewHome">
-        <div class="set-group-label">Akun</div>
-        <button type="button" class="set-item" id="openStatusFromSettings">
-          <span class="set-item-ico"><span class="dot-ok" id="statusDot"></span></span>
-          <span class="set-item-body">
-            <span class="set-item-title">Status API</span>
-            <span class="set-item-sub">4 LLM + 2 Web Search (klik untuk detail lengkap)</span>
-          </span>
-          <span class="status-pill" id="statusSummary">memuat...</span>
-          <span class="set-item-chev">›</span>
-        </button>
-
         <div class="set-group-label">Kecerdasan Personal</div>
         <button type="button" class="set-item" data-go="setViewMemory">
           <span class="set-item-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
@@ -2769,11 +2871,11 @@ HTML_PAGE = r"""<!doctype html>
           </span>
           <span class="set-item-chev">›</span>
         </button>
-        <button type="button" class="set-item" data-go="setViewApps">
-          <span class="set-item-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11 4.93"/><path d="M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07L13 19.07"/></svg></span>
+        <button type="button" class="set-item" data-go="setViewAgent">
+          <span class="set-item-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/><circle cx="12" cy="12" r="4"/></svg></span>
           <span class="set-item-body">
-            <span class="set-item-title">Aplikasi Terhubung</span>
-            <span class="set-item-sub">Status konektor aplikasi &amp; MCP (Tahap 5)</span>
+            <span class="set-item-title">Mode Agent</span>
+            <span class="set-item-sub" id="agentSummarySub">Default 5 langkah · aturan ReAct standar</span>
           </span>
           <span class="set-item-chev">›</span>
         </button>
@@ -2784,6 +2886,25 @@ HTML_PAGE = r"""<!doctype html>
           <span class="set-item-body">
             <span class="set-item-title">Batas Upload</span>
             <span class="set-item-sub" id="uploadSummarySub">Default: 2 MB teks/kode · 20 MB gambar/PDF</span>
+          </span>
+          <span class="set-item-chev">›</span>
+        </button>
+
+        <div class="set-group-label">Akun &amp; Koneksi</div>
+        <button type="button" class="set-item" id="openStatusFromSettings">
+          <span class="set-item-ico"><span class="dot-ok" id="statusDot"></span></span>
+          <span class="set-item-body">
+            <span class="set-item-title">Status API</span>
+            <span class="set-item-sub">4 LLM + 2 Web Search &amp; meteran OpenRouter</span>
+          </span>
+          <span class="status-pill" id="statusSummary">memuat...</span>
+          <span class="set-item-chev">›</span>
+        </button>
+        <button type="button" class="set-item" data-go="setViewApps">
+          <span class="set-item-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11 4.93"/><path d="M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07L13 19.07"/></svg></span>
+          <span class="set-item-body">
+            <span class="set-item-title">Aplikasi Terhubung</span>
+            <span class="set-item-sub">Status konektor aplikasi &amp; MCP (Tahap 5)</span>
           </span>
           <span class="set-item-chev">›</span>
         </button>
@@ -2800,6 +2921,27 @@ HTML_PAGE = r"""<!doctype html>
       </div>
 
       <!-- SUB: MEMORI -->
+      <div class="set-view" id="setViewAgent">
+        <div class="set-card">
+          <div class="set-card-title">Batas Maksimal Langkah Agent</div>
+          <div class="set-card-text">Default <strong>5 tahap</strong> (bisa diatur 1–20). Di atas ~8–10 langkah, waktu tunggu dan pemakaian token/kuota akan naik signifikan.</div>
+          <div class="set-num-row">
+            <input type="number" id="agentMaxStepsInput" class="set-input" min="1" max="20" step="1" value="5">
+            <span style="font-size:12.5px;color:var(--muted)">langkah per perintah</span>
+          </div>
+        </div>
+        <div class="set-card">
+          <div class="set-card-title">Instruksi Khusus Agent (Opsional)</div>
+          <div class="set-card-text">Tentukan fokus atau aturan tambahan yang dijalankan Mode Agent selain aturan ReAct standar (misalnya: <em>"Selalu verifikasi angka dengan calc sebelum menyimpulkan"</em>).</div>
+          <textarea id="agentCustomInstInput" class="set-textarea" style="min-height:110px" placeholder="Kosongkan untuk memakai perilaku default Agent..."></textarea>
+          <div style="display:flex;gap:8px;margin-top:8px;justify-content:flex-end">
+            <button type="button" class="btn-ghost" id="agentResetBtn">Reset ke Default</button>
+            <button type="button" class="btn-primary" id="agentSaveBtn">Simpan</button>
+          </div>
+          <div id="agentSaveMsg" style="font-size:12px;color:var(--accent);margin-top:6px"></div>
+        </div>
+      </div>
+
       <div class="set-view" id="setViewMemory">
         <div class="set-card">
           <div class="set-card-head">
@@ -3724,14 +3866,17 @@ window.clearAllAtts = () => {
 
 function setSendBtnState(loading) {
   isSending = loading;
+  const mb = document.getElementById("micBtn");
   if (loading) {
     sendBtn.classList.add("stop-mode");
     sendBtn.textContent = "■";
     sendBtn.title = "Hentikan perintah";
+    if (mb) mb.style.display = "none";
   } else {
     sendBtn.classList.remove("stop-mode");
     sendBtn.textContent = "↑";
     sendBtn.title = "Kirim";
+    if (mb) mb.style.display = "inline-flex";
   }
 }
 
@@ -4140,13 +4285,159 @@ function renderLiquidityCard(liq) {
   );
 }
 const agentToggle = document.getElementById("agentToggle");
+const webActiveChip = document.getElementById("webActiveChip");
+const webChipOff = document.getElementById("webChipOff");
+const webMenuPill = document.getElementById("webMenuPill");
+const agentActiveChip = document.getElementById("agentActiveChip");
+const agentChipLabel = document.getElementById("agentChipLabel");
+const agentChipOff = document.getElementById("agentChipOff");
+const agentMenuPill = document.getElementById("agentMenuPill");
 let agentEnabled = false;
+let agentConfig = { maxSteps: 5, instructions: "" };
+function syncModeChips() {
+  const webOn = Boolean(webEnabled && webAvailable);
+  if (webActiveChip) webActiveChip.style.display = webOn ? "inline-flex" : "none";
+  if (webMenuPill) { webMenuPill.textContent = webOn ? "ON" : "OFF"; webMenuPill.classList.toggle("on", webOn); }
+  if (webToggle) { webToggle.setAttribute("aria-checked", webOn ? "true" : "false"); }
+  if (agentActiveChip) agentActiveChip.style.display = agentEnabled ? "inline-flex" : "none";
+  if (agentChipLabel) agentChipLabel.textContent = `Agent · maks ${agentConfig.maxSteps}`;
+  if (agentMenuPill) { agentMenuPill.textContent = agentEnabled ? "ON" : "OFF"; agentMenuPill.classList.toggle("on", agentEnabled); }
+  if (agentToggle) {
+    agentToggle.classList.toggle("active", agentEnabled);
+    agentToggle.setAttribute("aria-pressed", agentEnabled ? "true" : "false");
+    agentToggle.setAttribute("aria-checked", agentEnabled ? "true" : "false");
+  }
+}
 if (agentToggle) {
   agentToggle.addEventListener("click", () => {
     agentEnabled = !agentEnabled;
-    agentToggle.classList.toggle("active", agentEnabled);
-    agentToggle.setAttribute("aria-pressed", agentEnabled ? "true" : "false");
-    statusLine.textContent = agentEnabled ? "Mode Agent aktif (maks 5 langkah)" : "Siap";
+    syncModeChips();
+    attachMenu.classList.remove("open");
+    attachBtn.setAttribute("aria-expanded", "false");
+    statusLine.textContent = agentEnabled ? `Mode Agent aktif (maks ${agentConfig.maxSteps} langkah)` : "Siap";
+  });
+}
+if (agentChipOff) {
+  agentChipOff.addEventListener("click", () => {
+    agentEnabled = false;
+    syncModeChips();
+    statusLine.textContent = "Siap";
+  });
+}
+if (webChipOff) {
+  webChipOff.addEventListener("click", () => {
+    if (typeof webToggle !== "undefined" && webToggle) webToggle.click();
+    syncModeChips();
+  });
+}
+// Dual-mode Voice Input: Web Speech API -> fallback MediaRecorder + Groq Whisper
+const micBtn = document.getElementById("micBtn");
+let _srRec = null, _mediaRec = null, _mediaStream = null, _audioChunks = [], _micActive = false;
+function _setMicRecording(on) {
+  _micActive = on;
+  if (!micBtn) return;
+  micBtn.classList.toggle("recording", on);
+  micBtn.title = on ? "Berhenti merekam" : "Input suara (Web Speech → fallback Groq Whisper)";
+}
+function _appendVoiceText(txt) {
+  const clean = String(txt || "").trim();
+  if (!clean) return;
+  const cur = inputEl.value.trim();
+  inputEl.value = cur ? `${cur} ${clean}` : clean;
+  inputEl.style.height = "auto";
+  inputEl.style.height = Math.min(inputEl.scrollHeight, 160) + "px";
+  inputEl.focus();
+}
+async function _startFallbackRecorder() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+    statusLine.textContent = "Browser tidak mendukung input suara.";
+    _setMicRecording(false);
+    return;
+  }
+  try {
+    _mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    _audioChunks = [];
+    const mime = MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "";
+    _mediaRec = mime ? new MediaRecorder(_mediaStream, { mimeType: mime }) : new MediaRecorder(_mediaStream);
+    _mediaRec.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) _audioChunks.push(ev.data); };
+    _mediaRec.onstop = async () => {
+      try { _mediaStream.getTracks().forEach(t => t.stop()); } catch {}
+      _mediaStream = null;
+      const blob = new Blob(_audioChunks, { type: _mediaRec.mimeType || "audio/webm" });
+      _setMicRecording(false);
+      if (blob.size < 400) { statusLine.textContent = "Rekaman terlalu singkat."; return; }
+      statusLine.textContent = "Mentranskripsi suara (Groq Whisper)...";
+      try {
+        const buf = await blob.arrayBuffer();
+        let bin = ""; const bytes = new Uint8Array(buf);
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        const res = await fetch("/api/transcribe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ audio_b64: btoa(bin), mime_type: blob.type || "audio/webm", filename: "voice.webm" }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Transkripsi gagal");
+        _appendVoiceText(data.text);
+        statusLine.textContent = data.text ? "Suara dikonversi ke teks" : "Tidak ada suara terdeteksi";
+      } catch (e) {
+        statusLine.textContent = "Voice error: " + e.message;
+      }
+    };
+    _mediaRec.start();
+    _setMicRecording(true);
+    statusLine.textContent = "Merekam suara (fallback Whisper)... klik mic untuk berhenti";
+  } catch (e) {
+    statusLine.textContent = "Izin mikrofon ditolak: " + e.message;
+    _setMicRecording(false);
+  }
+}
+if (micBtn) {
+  micBtn.addEventListener("click", () => {
+    if (_micActive) {
+      if (_srRec) { try { _srRec.stop(); } catch {} }
+      if (_mediaRec && _mediaRec.state === "recording") { try { _mediaRec.stop(); } catch {} }
+      return;
+    }
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (SR) {
+      try {
+        const rec = new SR();
+        _srRec = rec;
+        rec.lang = "id-ID";
+        rec.interimResults = false;
+        rec.maxAlternatives = 1;
+        let gotResult = false;
+        rec.onstart = () => { _setMicRecording(true); statusLine.textContent = "Mendengarkan... klik mic untuk berhenti"; };
+        rec.onresult = (ev) => {
+          gotResult = true;
+          const txt = Array.from(ev.results).map(r => r[0] && r[0].transcript || "").join(" ").trim();
+          _appendVoiceText(txt);
+          statusLine.textContent = "Suara dikonversi ke teks";
+        };
+        rec.onerror = (ev) => {
+          _srRec = null;
+          _setMicRecording(false);
+          if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+            statusLine.textContent = "Izin mikrofon ditolak browser.";
+          } else if (ev.error === "no-speech") {
+            statusLine.textContent = "Tidak ada suara terdeteksi.";
+          } else {
+            _startFallbackRecorder();
+          }
+        };
+        rec.onend = () => {
+          _srRec = null;
+          _setMicRecording(false);
+          if (!gotResult && statusLine.textContent.startsWith("Mendengarkan")) statusLine.textContent = "Siap";
+        };
+        rec.start();
+        return;
+      } catch {
+        _srRec = null;
+      }
+    }
+    _startFallbackRecorder();
   });
 }
 function renderAgentTrace(steps) {
@@ -4954,7 +5245,7 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
   activeAbort = new AbortController();
   setSendBtnState(true);
   const useAgent = Boolean(agentEnabled);
-  statusLine.textContent = useAgent ? "Agent bekerja (maks 5 langkah)..." : "Memproses...";
+  statusLine.textContent = useAgent ? `Agent bekerja (maks ${agentConfig.maxSteps} langkah)...` : "Memproses...";
   const targetSessionId = session.id;
   const routeUsed = session.route;
 
@@ -4974,7 +5265,8 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
         web_range: selectedWebRange.id,
         project: getSessionProject(session),
         or_model: routeUsed === "OpenRouter" ? selectedOrModel : "",
-        max_steps: 5,
+        max_steps: agentConfig.maxSteps,
+        agent_instructions: agentConfig.instructions,
       }),
     });
     const data = await res.json();
@@ -5051,6 +5343,7 @@ const VIEW_TITLES = {
   setViewMemory: "Memori",
   setViewInstructions: "Petunjuk untuk AI Hub",
   setViewApps: "Aplikasi Terhubung",
+  setViewAgent: "Mode Agent",
   setViewUpload: "Batas Upload",
   setViewData: "Impor & Ekspor Ingatan",
 };
@@ -5062,6 +5355,11 @@ function showSettingsView(viewId) {
   if (viewId === "setViewHome") updateSettingsSummaries();
   if (viewId === "setViewMemory") renderMemoryList();
   if (viewId === "setViewInstructions") renderInstructionList();
+  if (viewId === "setViewAgent") {
+    document.getElementById("agentMaxStepsInput").value = agentConfig.maxSteps;
+    document.getElementById("agentCustomInstInput").value = agentConfig.instructions || "";
+    document.getElementById("agentSaveMsg").textContent = "";
+  }
   if (viewId === "setViewUpload") {
     limitTextMbEl.value = uploadLimits.textMb;
     limitBinMbEl.value = uploadLimits.binMb;
@@ -5079,6 +5377,8 @@ function updateSettingsSummaries() {
     ? (iLen ? `Default + ${iLen} aturan kustom` : "Hanya petunjuk bawaan (default)")
     : `Kustom nonaktif · hanya default`;
   uploadSummarySub.textContent = `${uploadLimits.textMb} MB teks/kode · ${uploadLimits.binMb} MB gambar/PDF`;
+  const agSub = document.getElementById("agentSummarySub");
+  if (agSub) agSub.textContent = `Default ${agentConfig.maxSteps} langkah · ${(agentConfig.instructions || "").trim() ? "instruksi kustom aktif" : "aturan ReAct standar"}`;
 }
 
 function renderMemoryList() {
@@ -5219,6 +5519,7 @@ document.getElementById("doExportBtn").onclick = () => {
     skills: skillsState,
     projects: projectsState,
     activeProjectId,
+    agentConfig,
   };
   if (includeChats) {
     payload.sessions = serializeState().sessions;
@@ -5254,6 +5555,12 @@ importFileInput.onchange = async () => {
         personalState.memories = Array.from(mSet);
         personalState.instructions = Array.from(iSet);
       }
+    }
+    if (data.agentConfig && typeof data.agentConfig === "object") {
+      const ms = parseInt(data.agentConfig.maxSteps, 10);
+      if (Number.isFinite(ms) && ms >= 1 && ms <= 20) agentConfig.maxSteps = ms;
+      if (typeof data.agentConfig.instructions === "string") agentConfig.instructions = data.agentConfig.instructions;
+      if (typeof syncModeChips === "function") syncModeChips();
     }
     if (data.uploadLimits && typeof data.uploadLimits === "object") {
       const tMb = Number(data.uploadLimits.textMb);
@@ -5828,6 +6135,31 @@ document.addEventListener("keydown", (e) => {
 updateProjectsUI();
 updateSkillsBadge();
 initApp();
+
+(function(){
+  const saveBtn = document.getElementById("agentSaveBtn");
+  const resetBtn = document.getElementById("agentResetBtn");
+  const stepsEl = document.getElementById("agentMaxStepsInput");
+  const instEl = document.getElementById("agentCustomInstInput");
+  const msgEl = document.getElementById("agentSaveMsg");
+  if (saveBtn) saveBtn.onclick = () => {
+    const v = parseInt(stepsEl.value, 10);
+    agentConfig.maxSteps = Number.isFinite(v) ? Math.max(1, Math.min(20, v)) : 5;
+    agentConfig.instructions = (instEl.value || "").trim();
+    stepsEl.value = agentConfig.maxSteps;
+    if (typeof syncModeChips === "function") syncModeChips();
+    if (typeof updateSettingsSummaries === "function") updateSettingsSummaries();
+    msgEl.textContent = `Tersimpan (maks ${agentConfig.maxSteps} langkah).`;
+  };
+  if (resetBtn) resetBtn.onclick = () => {
+    agentConfig = { maxSteps: 5, instructions: "" };
+    stepsEl.value = 5; instEl.value = "";
+    if (typeof syncModeChips === "function") syncModeChips();
+    if (typeof updateSettingsSummaries === "function") updateSettingsSummaries();
+    msgEl.textContent = "Direset ke default (5 langkah, aturan standar).";
+  };
+  if (typeof syncModeChips === "function") syncModeChips();
+})();
 </script>
 </body>
 </html>
@@ -6066,8 +6398,23 @@ class Handler(BaseHTTPRequestHandler):
                     project=body.get("project"),
                     or_model=str(body.get("or_model") or ""),
                     max_steps=int(body.get("max_steps") or 5),
+                    custom_instructions=str(body.get("agent_instructions") or ""),
                 )
                 self._send_json(200, res)
+            except Exception as e:
+                self._send_json(500, {"error": str(e)})
+            return
+        if self.path == "/api/transcribe":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                out = transcribe_audio_groq(
+                    body.get("audio_b64", ""),
+                    body.get("mime_type", "audio/webm"),
+                    body.get("filename", "voice.webm"),
+                )
+                code = 200 if "text" in out else 400
+                self._send_json(code, out)
             except Exception as e:
                 self._send_json(500, {"error": str(e)})
             return
