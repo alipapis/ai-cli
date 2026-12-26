@@ -1551,6 +1551,19 @@ HTML_PAGE = r"""<!doctype html>
     font: inherit; font-size: 12.5px; line-height: 1.45; outline: none; margin-top: 8px;
   }
   .set-textarea:focus { border-color: var(--accent); }
+  .set-input {
+    width: 100%; background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 10px;
+    padding: 9px 11px; font-family: inherit; font-size: 13px; outline: none;
+    transition: border-color .15s;
+  }
+  .set-input:focus { border-color: var(--accent); }
+  .set-input::placeholder, .set-textarea::placeholder { color: var(--muted); opacity: .82; }
+  .skill-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  @media (max-width: 560px) { .skill-form-row { grid-template-columns: 1fr; } }
+  .proj-form-card { display: flex; flex-direction: column; gap: 10px; }
+  .proj-check { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); cursor: pointer; }
+  .proj-check input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
   .set-list-item {
     background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
     padding: 9px 11px; margin-top: 8px; display: flex; justify-content: space-between;
@@ -2300,7 +2313,7 @@ HTML_PAGE = r"""<!doctype html>
         Setiap project punya <b>petunjuk</b>, <b>memori</b>, dan <b>file referensi</b> sendiri yang terpisah dari chat umum &amp; project lain. Aman untuk RAM/microSD.
       </div>
       <div id="projectsList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px"></div>
-      <div class="set-card">
+      <div class="set-card proj-form-card">
         <div style="font-size:13px;font-weight:600;color:var(--text)" id="projFormTitle">+ Buat Project Baru</div>
         <div class="skill-form-row">
           <input id="projNameInput" class="set-input" placeholder="Nama project (cth: Trading QT Pine Script)">
@@ -2308,7 +2321,7 @@ HTML_PAGE = r"""<!doctype html>
         </div>
         <textarea id="projInstInput" class="set-textarea" rows="2" placeholder="Petunjuk khusus project (aturan gaya, tujuan, batasan teknis)..."></textarea>
         <textarea id="projMemInput" class="set-textarea" rows="2" placeholder="Memori khusus project (1 fakta per baris; terisolasi dari project lain)..."></textarea>
-        <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);cursor:pointer">
+        <label class="proj-check">
           <input type="checkbox" id="projIncludeGlobal">
           <span>Ikutkan Memori Global dari Pengaturan (default mati agar benar-benar terisolasi)</span>
         </label>
@@ -2323,8 +2336,8 @@ HTML_PAGE = r"""<!doctype html>
           <div id="projRefsList" style="display:flex;flex-direction:column;gap:4px"></div>
         </div>
         <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
-          <button type="button" class="mini-btn" id="projCancelEditBtn" style="display:none">Batal edit</button>
-          <button type="button" class="set-save-btn" id="projSaveBtn">+ Simpan Project</button>
+          <button type="button" class="btn-ghost" id="projCancelEditBtn" style="display:none">Batal edit</button>
+          <button type="button" class="btn-primary" id="projSaveBtn">+ Simpan Project</button>
         </div>
       </div>
     </div>
