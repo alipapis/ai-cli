@@ -113,6 +113,12 @@ SESSION_STORE = {
     "sessionSeq": 1,
     "theme": "dark",
     "uploadLimits": {"textMb": 2.0, "binMb": 20.0},
+    "personal": {
+        "memoryEnabled": True,
+        "memories": [],
+        "instructionsEnabled": True,
+        "instructions": [],
+    },
 }
 
 
@@ -514,6 +520,7 @@ def build_status_payload(live: bool = False):
         "total_count": len(CHAT_ORDER),
         "storage_mode": STORAGE_MODE,
         "web_search": build_search_status(),
+        "base_system": BASE_SYSTEM,
     }
 
 
@@ -683,7 +690,7 @@ def call_gemini_native(prov: dict, model: str, api_key: str, messages: list, att
     return "".join(texts).strip(), "\n".join(thoughts).strip(), elapsed
 
 
-def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_web: bool = False):
+def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_web: bool = False, personal=None):
     att_list = _norm_attachments(attachments)
     has_binary = any(a.get("kind") == "binary" for a in att_list)
     has_image = any(a.get("kind") == "image" for a in att_list)
@@ -694,6 +701,15 @@ def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_
 
     web_meta = None
     sys_prompt = build_system(focus)
+    pers = personal if isinstance(personal, dict) else SESSION_STORE.get("personal") or {}
+    if pers.get("instructionsEnabled", True):
+        insts = [str(x).strip() for x in (pers.get("instructions") or []) if str(x).strip()]
+        if insts:
+            sys_prompt += "\n\n[PETUNJUK KUSTOM PENGGUNA]\n" + "\n".join(f"- {x}" for x in insts)
+    if pers.get("memoryEnabled", True):
+        mems = [str(x).strip() for x in (pers.get("memories") or []) if str(x).strip()]
+        if mems:
+            sys_prompt += "\n\n[MEMORI PENGGUNA]\n" + "\n".join(f"- {x}" for x in mems)
     trimmed_msgs = list(messages[-MAX_HISTORY:])
     if use_web:
         last_user = next((m.get("content", "") for m in reversed(trimmed_msgs) if m.get("role") == "user"), "")
@@ -1063,6 +1079,71 @@ HTML_PAGE = r"""<!doctype html>
     font: inherit; font-size: 13.5px; outline: none;
   }
   .setting-num:focus { border-color: var(--accent); }
+  .set-view { display: none; animation: modalIn .2s cubic-bezier(.22,1,.36,1); }
+  .set-view.active { display: block; }
+  .set-group-label {
+    font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--muted); margin: 14px 4px 6px;
+  }
+  .set-group-label:first-child { margin-top: 2px; }
+  .set-item {
+    display: flex; align-items: center; gap: 11px; width: 100%;
+    background: var(--surface); color: var(--text); border: 1px solid var(--border);
+    border-radius: 12px; padding: 11px 13px; margin-bottom: 7px; cursor: pointer;
+    text-align: left; font: inherit;
+    transition: border-color .2s cubic-bezier(.22,1,.36,1), background .2s ease;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .set-item:hover { border-color: var(--accent); }
+  }
+  .set-item-ico {
+    width: 30px; height: 30px; border-radius: 9px; flex-shrink: 0;
+    background: var(--bg); border: 1px solid var(--border);
+    display: inline-flex; align-items: center; justify-content: center; color: var(--accent);
+  }
+  .set-item-ico svg { width: 16px; height: 16px; }
+  .set-item-body { flex: 1; min-width: 0; }
+  .set-item-title { font-size: 13.5px; font-weight: 600; color: var(--text); line-height: 1.3; }
+  .set-item-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; line-height: 1.35; }
+  .set-item-chev { color: var(--muted); font-size: 16px; flex-shrink: 0; }
+  .set-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 12px 13px; margin-bottom: 10px;
+  }
+  .set-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .set-card-title { font-size: 13.5px; font-weight: 600; color: var(--text); }
+  .set-card-text { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.45; white-space: pre-wrap; }
+  .switch { position: relative; display: inline-block; width: 38px; height: 22px; flex-shrink: 0; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute; cursor: pointer; inset: 0; background: var(--border);
+    border-radius: 999px; transition: background .22s cubic-bezier(.22,1,.36,1);
+  }
+  .slider::before {
+    content: ""; position: absolute; height: 16px; width: 16px; left: 3px; bottom: 3px;
+    background: var(--bg); border-radius: 50%; transition: transform .22s cubic-bezier(.22,1,.36,1);
+  }
+  .switch input:checked + .slider { background: var(--accent); }
+  .switch input:checked + .slider::before { transform: translateX(16px); }
+  .set-textarea {
+    width: 100%; min-height: 78px; resize: vertical; background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px;
+    font: inherit; font-size: 12.5px; line-height: 1.45; outline: none; margin-top: 8px;
+  }
+  .set-textarea:focus { border-color: var(--accent); }
+  .set-list-item {
+    background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
+    padding: 9px 11px; margin-top: 8px; display: flex; justify-content: space-between;
+    align-items: flex-start; gap: 10px;
+  }
+  .set-list-text { font-size: 12.5px; color: var(--text); line-height: 1.45; white-space: pre-wrap; word-break: break-word; flex: 1; }
+  .guide-box {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 12px 14px; font-size: 12.5px; line-height: 1.55; color: var(--text); margin-bottom: 10px;
+  }
+  .guide-box h4 { margin: 0 0 5px; font-size: 13px; color: var(--accent); }
+  .guide-box ol, .guide-box ul { margin: 4px 0 0 18px; padding: 0; color: var(--muted); }
+  .guide-box li { margin: 3px 0; }
   .side-foot {
     margin-top: 10px; font-size: 11.5px; color: var(--muted);
     padding: 10px 8px 2px; border-top: 1px solid var(--border);
@@ -1635,29 +1716,182 @@ HTML_PAGE = r"""<!doctype html>
   </main>
 
   <div class="modal-backdrop" id="settingsModal" aria-hidden="true">
-    <div class="modal" style="width:min(460px,100%)" role="dialog" aria-labelledby="settingsModalTitle">
+    <div class="modal" style="width:min(560px,100%)" role="dialog" aria-labelledby="settingsModalTitle">
       <div class="modal-head">
-        <h2 id="settingsModalTitle">Pengaturan Upload</h2>
+        <div style="display:flex;align-items:center;gap:8px">
+          <button type="button" class="mini-btn" id="settingsBackBtn" style="display:none">← Kembali</button>
+          <h2 id="settingsModalTitle">Pengaturan</h2>
+        </div>
         <button class="mini-btn" id="closeSettingsBtn">Tutup</button>
       </div>
-      <div class="setting-row">
-        <label for="limitTextMb">Batas total file teks / kode (MB)</label>
-        <input id="limitTextMb" class="setting-num" type="number" min="0.5" max="50" step="0.5" value="2">
-        <span class="setting-sub">Default: 2 MB (rentang 0.5 – 50 MB)</span>
+
+      <!-- MENU UTAMA (Diurutkan dari dampak terbesar di atas ke data/output di bawah) -->
+      <div class="set-view active" id="setViewHome">
+        <div class="set-group-label">Kecerdasan Personal</div>
+        <button type="button" class="set-item" data-go="setViewMemory">
+          <span class="set-item-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
+          <span class="set-item-body">
+            <span class="set-item-title">Memori</span>
+            <span class="set-item-sub" id="memSummarySub">Catatan konteks yang diingat AI Hub</span>
+          </span>
+          <span class="set-item-chev">›</span>
+        </button>
+        <button type="button" class="set-item" data-go="setViewInstructions">
+          <span class="set-item-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h8M8 17h5"/></svg></span>
+          <span class="set-item-body">
+            <span class="set-item-title">Petunjuk untuk AI Hub</span>
+            <span class="set-item-sub" id="instSummarySub">Petunjuk bawaan (default) &amp; aturan kustom</span>
+          </span>
+          <span class="set-item-chev">›</span>
+        </button>
+        <button type="button" class="set-item" data-go="setViewApps">
+          <span class="set-item-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11 4.93"/><path d="M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07L13 19.07"/></svg></span>
+          <span class="set-item-body">
+            <span class="set-item-title">Aplikasi Terhubung</span>
+            <span class="set-item-sub">Status konektor aplikasi &amp; MCP (Tahap 5)</span>
+          </span>
+          <span class="set-item-chev">›</span>
+        </button>
+
+        <div class="set-group-label">Preferensi</div>
+        <button type="button" class="set-item" data-go="setViewUpload">
+          <span class="set-item-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg></span>
+          <span class="set-item-body">
+            <span class="set-item-title">Batas Upload</span>
+            <span class="set-item-sub" id="uploadSummarySub">Default: 2 MB teks/kode · 20 MB gambar/PDF</span>
+          </span>
+          <span class="set-item-chev">›</span>
+        </button>
+
+        <div class="set-group-label">Data &amp; Privasi</div>
+        <button type="button" class="set-item" data-go="setViewData">
+          <span class="set-item-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3v12"/><polyline points="7 10 12 15 17 10"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></span>
+          <span class="set-item-body">
+            <span class="set-item-title">Impor &amp; Ekspor Ingatan</span>
+            <span class="set-item-sub">Panduan cara pakai, cadangkan, atau pulihkan data (.json)</span>
+          </span>
+          <span class="set-item-chev">›</span>
+        </button>
       </div>
-      <div class="setting-row">
-        <label for="limitBinMb">Batas total lampiran gambar / PDF (MB)</label>
-        <input id="limitBinMb" class="setting-num" type="number" min="1" max="100" step="1" value="20">
-        <span class="setting-sub">Default: 20 MB (rentang 1 – 100 MB)</span>
+
+      <!-- SUB: MEMORI -->
+      <div class="set-view" id="setViewMemory">
+        <div class="set-card">
+          <div class="set-card-head">
+            <div>
+              <div class="set-card-title">Aktifkan Memori</div>
+              <div class="set-card-text">AI Hub akan menyisipkan catatan memori di bawah ini ke setiap percakapan baru maupun lama.</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="memEnabledToggle" checked><span class="slider"></span></label>
+          </div>
+        </div>
+        <div class="set-card">
+          <div class="set-card-title">Tambah Catatan Memori</div>
+          <textarea id="newMemInput" class="set-textarea" placeholder="Cth: Saya memakai Chromebook Arch Linux di microSD dan suka jawaban ringkas dalam bahasa Indonesia."></textarea>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;gap:8px">
+            <button type="button" class="mini-btn" id="clearMemBtn">Hapus semua</button>
+            <button type="button" class="btn-primary" style="padding:6px 14px;font-size:12.5px" id="addMemBtn">+ Tambahkan</button>
+          </div>
+        </div>
+        <div id="memListWrap"></div>
       </div>
-      <p class="modal-note" style="margin-top:4px">
-        Nilai default aman untuk RAM Chromebook/HP dan kuota API gratis. Menaikkan batas terlalu tinggi berisiko membuat request ditolak provider (<code>HTTP 413</code>) atau membebani RAM perangkat.
-      </p>
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px;flex-wrap:wrap">
-        <button type="button" class="mini-btn" id="resetSettingsBtn">Reset default</button>
-        <div style="display:flex;gap:8px">
-          <button type="button" class="mini-btn" id="cancelSettingsBtn">Batal</button>
+
+      <!-- SUB: PETUNJUK UNTUK AI HUB -->
+      <div class="set-view" id="setViewInstructions">
+        <div class="set-card">
+          <div class="set-card-head">
+            <div>
+              <div class="set-card-title">Aktifkan Petunjuk Kustom</div>
+              <div class="set-card-text">Aturan tambahan di bawah ini ikut dikirim bersama petunjuk bawaan ke semua provider.</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="instEnabledToggle" checked><span class="slider"></span></label>
+          </div>
+        </div>
+        <div class="set-card">
+          <div class="set-card-head">
+            <div class="set-card-title">Petunjuk Bawaan (Default)</div>
+            <span class="badge ok">BAWAAN</span>
+          </div>
+          <div class="set-card-text" id="defaultBaseSystemText">Memuat petunjuk default...</div>
+        </div>
+        <div class="set-card">
+          <div class="set-card-title">+ Tambah Petunjuk Kustom</div>
+          <textarea id="newInstInput" class="set-textarea" placeholder="Cth: 1. Faktual & transparan. 2. Tanpa basa-basi. 3. Berani membantah jika asumsi saya salah..."></textarea>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;gap:8px">
+            <button type="button" class="mini-btn" id="clearInstBtn">Hapus semua</button>
+            <button type="button" class="btn-primary" style="padding:6px 14px;font-size:12.5px" id="addInstBtn">+ Tambahkan</button>
+          </div>
+        </div>
+        <div id="instListWrap"></div>
+      </div>
+
+      <!-- SUB: APLIKASI TERHUBUNG -->
+      <div class="set-view" id="setViewApps">
+        <div class="guide-box">
+          <h4>Status Konektor Saat Ini</h4>
+          <p style="margin:4px 0;color:var(--muted)">Belum ada aplikasi eksternal (Gmail, Kalender, Google Drive pribadi, atau MCP) yang terhubung otomatis.</p>
+          <ul>
+            <li><strong>Sudah aktif:</strong> Pencarian Web (Tavily → TinySearch) &amp; ambil URL publik (Cloud).</li>
+            <li><strong>Direncanakan (Tahap 5):</strong> Konektor REST / MCP lokal bersifat opsional agar tetap ringan.</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- SUB: BATAS UPLOAD -->
+      <div class="set-view" id="setViewUpload">
+        <div class="setting-row">
+          <label for="limitTextMb">Batas total file teks / kode (MB)</label>
+          <input id="limitTextMb" class="setting-num" type="number" min="0.5" max="50" step="0.5" value="2">
+          <span class="setting-sub">Default: 2 MB (rentang 0.5 – 50 MB)</span>
+        </div>
+        <div class="setting-row">
+          <label for="limitBinMb">Batas total lampiran gambar / PDF (MB)</label>
+          <input id="limitBinMb" class="setting-num" type="number" min="1" max="100" step="1" value="20">
+          <span class="setting-sub">Default: 20 MB (rentang 1 – 100 MB)</span>
+        </div>
+        <p class="modal-note" style="margin-top:4px">
+          Nilai default aman untuk RAM Chromebook/HP dan kuota API gratis. Menaikkan terlalu tinggi berisiko membuat request ditolak provider (<code>HTTP 413</code>) atau membebani RAM perangkat.
+        </p>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px;flex-wrap:wrap">
+          <button type="button" class="mini-btn" id="resetSettingsBtn">Reset default</button>
           <button type="button" class="btn-primary" style="padding:6px 14px;font-size:12.5px" id="saveSettingsBtn">Simpan</button>
+        </div>
+      </div>
+
+      <!-- SUB: IMPOR & EKSPOR INGATAN (Penjelasan dulu, aksi di dalam) -->
+      <div class="set-view" id="setViewData">
+        <div class="guide-box">
+          <h4>Cara Pakai Ekspor Ingatan</h4>
+          <ol>
+            <li>Pastikan <strong>Memori</strong>, <strong>Petunjuk kustom</strong>, dan <strong>Batas Upload</strong> sudah sesuai.</li>
+            <li>Centang opsi <em>Sertakan tab percakapan</em> di bawah bila ingin mencadangkan isi chat juga.</li>
+            <li>Klik <strong>Ekspor (.json)</strong> untuk menyimpan file cadangan ke perangkat (berguna agar data di mode RAM tidak hilang saat server dimatikan).</li>
+          </ol>
+        </div>
+        <div class="guide-box">
+          <h4>Cara Pakai Impor Ingatan</h4>
+          <ol>
+            <li>Pilih mode impor: <strong>Gabung</strong> (menambah tanpa menghapus data lama) atau <strong>Ganti semua</strong> (menimpa data saat ini).</li>
+            <li>Klik <strong>Impor (.json)</strong> lalu pilih file cadangan hasil ekspor AI Hub Lokal.</li>
+          </ol>
+        </div>
+        <div class="set-card" style="display:flex;flex-direction:column;gap:10px">
+          <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text);cursor:pointer">
+            <input type="checkbox" id="exportIncludeChats"> Sertakan tab percakapan saat ekspor
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text)">
+            Mode impor:
+            <select id="importModeSel" class="route" style="margin:0">
+              <option value="merge">Gabung dengan data saat ini</option>
+              <option value="replace">Ganti semua data saat ini</option>
+            </select>
+          </label>
+          <input type="file" id="importFileInput" accept=".json,application/json" hidden>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:2px">
+            <button type="button" class="btn-primary" style="padding:7px 14px;font-size:12.5px" id="doExportBtn">Ekspor (.json)</button>
+            <button type="button" class="mini-btn" style="padding:7px 14px;font-size:12.5px" id="doImportBtn">Impor (.json)</button>
+          </div>
+          <div id="dataStatusMsg" style="font-size:12px;color:var(--muted)"></div>
         </div>
       </div>
     </div>
@@ -1824,6 +2058,8 @@ const fileInput = document.getElementById("fileInput");
 const fileTray = document.getElementById("fileTray");
 const DEFAULT_LIMITS = { textMb: 2, binMb: 20 };
 let uploadLimits = { ...DEFAULT_LIMITS };
+let personalState = { memoryEnabled: true, memories: [], instructionsEnabled: true, instructions: [] };
+let serverBaseSystem = "";
 function getMaxTextBytes() { return Math.round((uploadLimits.textMb || 2) * 1024 * 1024); }
 function getMaxBinBytes() { return Math.round((uploadLimits.binMb || 20) * 1024 * 1024); }
 const themeToggle = document.getElementById("themeToggle");
@@ -1894,7 +2130,7 @@ function serializeState() {
       return it;
     }),
   }));
-  return { sessions: cleanSessions, activeId, sessionSeq, theme: currentTheme, uploadLimits };
+  return { sessions: cleanSessions, activeId, sessionSeq, theme: currentTheme, uploadLimits, personal: personalState };
 }
 
 let _saveTimer = null;
@@ -1921,6 +2157,14 @@ function hydrateState(st) {
     const bMb = Number(st.uploadLimits.binMb);
     if (Number.isFinite(tMb) && tMb >= 0.5 && tMb <= 50) uploadLimits.textMb = tMb;
     if (Number.isFinite(bMb) && bMb >= 1 && bMb <= 100) uploadLimits.binMb = bMb;
+  }
+  if (st.personal && typeof st.personal === "object") {
+    personalState = {
+      memoryEnabled: st.personal.memoryEnabled !== false,
+      memories: Array.isArray(st.personal.memories) ? st.personal.memories.filter(x => typeof x === "string" && x.trim()) : [],
+      instructionsEnabled: st.personal.instructionsEnabled !== false,
+      instructions: Array.isArray(st.personal.instructions) ? st.personal.instructions.filter(x => typeof x === "string" && x.trim()) : [],
+    };
   }
   if (st.theme === "light" || st.theme === "dark") {
     currentTheme = st.theme;
@@ -1949,6 +2193,7 @@ async function initApp() {
     const r = await fetch("/api/status");
     const d = await r.json();
     if (d.storage_mode === "local" || d.storage_mode === "ram") storageMode = d.storage_mode;
+    if (d.base_system) serverBaseSystem = d.base_system;
     renderStatusTable(d);
   } catch {
     statusSummary.textContent = "offline";
@@ -3142,6 +3387,7 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
         messages: session.history,
         attachments: Array.isArray(sendAtt) ? sendAtt : (sendAtt ? [sendAtt] : []),
         use_web: webEnabled && webAvailable,
+        personal: personalState,
       }),
     });
     const data = await res.json();
@@ -3193,11 +3439,94 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
 }
 
 const settingsModal = document.getElementById("settingsModal");
+const settingsModalTitle = document.getElementById("settingsModalTitle");
+const settingsBackBtn = document.getElementById("settingsBackBtn");
 const limitTextMbEl = document.getElementById("limitTextMb");
 const limitBinMbEl = document.getElementById("limitBinMb");
+const memEnabledToggle = document.getElementById("memEnabledToggle");
+const instEnabledToggle = document.getElementById("instEnabledToggle");
+const newMemInput = document.getElementById("newMemInput");
+const newInstInput = document.getElementById("newInstInput");
+const memListWrap = document.getElementById("memListWrap");
+const instListWrap = document.getElementById("instListWrap");
+const defaultBaseSystemText = document.getElementById("defaultBaseSystemText");
+const memSummarySub = document.getElementById("memSummarySub");
+const instSummarySub = document.getElementById("instSummarySub");
+const uploadSummarySub = document.getElementById("uploadSummarySub");
+const dataStatusMsg = document.getElementById("dataStatusMsg");
+const importFileInput = document.getElementById("importFileInput");
+
+const VIEW_TITLES = {
+  setViewHome: "Pengaturan",
+  setViewMemory: "Memori",
+  setViewInstructions: "Petunjuk untuk AI Hub",
+  setViewApps: "Aplikasi Terhubung",
+  setViewUpload: "Batas Upload",
+  setViewData: "Impor & Ekspor Ingatan",
+};
+
+function showSettingsView(viewId) {
+  document.querySelectorAll(".set-view").forEach(el => el.classList.toggle("active", el.id === viewId));
+  settingsModalTitle.textContent = VIEW_TITLES[viewId] || "Pengaturan";
+  settingsBackBtn.style.display = viewId === "setViewHome" ? "none" : "inline-flex";
+  if (viewId === "setViewHome") updateSettingsSummaries();
+  if (viewId === "setViewMemory") renderMemoryList();
+  if (viewId === "setViewInstructions") renderInstructionList();
+  if (viewId === "setViewUpload") {
+    limitTextMbEl.value = uploadLimits.textMb;
+    limitBinMbEl.value = uploadLimits.binMb;
+  }
+  if (viewId === "setViewData") dataStatusMsg.textContent = "";
+}
+
+function updateSettingsSummaries() {
+  const mLen = (personalState.memories || []).length;
+  memSummarySub.textContent = personalState.memoryEnabled
+    ? (mLen ? `${mLen} catatan aktif` : "Aktif · belum ada catatan")
+    : `Nonaktif (${mLen} tersimpan)`;
+  const iLen = (personalState.instructions || []).length;
+  instSummarySub.textContent = personalState.instructionsEnabled
+    ? (iLen ? `Default + ${iLen} aturan kustom` : "Hanya petunjuk bawaan (default)")
+    : `Kustom nonaktif · hanya default`;
+  uploadSummarySub.textContent = `${uploadLimits.textMb} MB teks/kode · ${uploadLimits.binMb} MB gambar/PDF`;
+}
+
+function renderMemoryList() {
+  memEnabledToggle.checked = !!personalState.memoryEnabled;
+  const list = personalState.memories || [];
+  if (!list.length) {
+    memListWrap.innerHTML = `<div style="font-size:12px;color:var(--muted);padding:6px 2px">Belum ada catatan memori tersimpan.</div>`;
+    return;
+  }
+  memListWrap.innerHTML = list.map((txt, idx) =>
+    `<div class="set-list-item"><div class="set-list-text">${esc(txt)}</div><button type="button" class="mini-btn" onclick="delMemory(${idx})">Hapus</button></div>`
+  ).join("");
+}
+
+function renderInstructionList() {
+  instEnabledToggle.checked = !!personalState.instructionsEnabled;
+  defaultBaseSystemText.textContent = serverBaseSystem || "Petunjuk default bawaan sistem aktif (Bahasa Indonesia, Markdown rapi, diagram Mermaid otomatis mengikuti tema).";
+  const list = personalState.instructions || [];
+  if (!list.length) {
+    instListWrap.innerHTML = `<div style="font-size:12px;color:var(--muted);padding:6px 2px">Belum ada petunjuk kustom tambahan.</div>`;
+    return;
+  }
+  instListWrap.innerHTML = list.map((txt, idx) =>
+    `<div class="set-list-item"><div class="set-list-text">${esc(txt)}</div><button type="button" class="mini-btn" onclick="delInstruction(${idx})">Hapus</button></div>`
+  ).join("");
+}
+
+window.delMemory = (idx) => {
+  personalState.memories.splice(idx, 1);
+  persistState(); renderMemoryList(); updateSettingsSummaries();
+};
+window.delInstruction = (idx) => {
+  personalState.instructions.splice(idx, 1);
+  persistState(); renderInstructionList(); updateSettingsSummaries();
+};
+
 function openSettingsModal() {
-  limitTextMbEl.value = uploadLimits.textMb;
-  limitBinMbEl.value = uploadLimits.binMb;
+  showSettingsView("setViewHome");
   settingsModal.classList.add("open");
   settingsModal.setAttribute("aria-hidden", "false");
 }
@@ -3205,6 +3534,7 @@ function closeSettingsModal() {
   settingsModal.classList.remove("open");
   settingsModal.setAttribute("aria-hidden", "true");
 }
+
 document.getElementById("openSettingsBtn").onclick = () => {
   if (window.innerWidth <= 720) {
     document.body.classList.remove("side-open");
@@ -3213,7 +3543,35 @@ document.getElementById("openSettingsBtn").onclick = () => {
   openSettingsModal();
 };
 document.getElementById("closeSettingsBtn").onclick = closeSettingsModal;
-document.getElementById("cancelSettingsBtn").onclick = closeSettingsModal;
+settingsBackBtn.onclick = () => showSettingsView("setViewHome");
+document.querySelectorAll(".set-item[data-go]").forEach(btn => {
+  btn.onclick = () => showSettingsView(btn.getAttribute("data-go"));
+});
+
+memEnabledToggle.onchange = () => { personalState.memoryEnabled = memEnabledToggle.checked; persistState(); updateSettingsSummaries(); };
+document.getElementById("addMemBtn").onclick = () => {
+  const v = newMemInput.value.trim(); if (!v) return;
+  personalState.memories.push(v); newMemInput.value = "";
+  persistState(); renderMemoryList(); updateSettingsSummaries();
+};
+document.getElementById("clearMemBtn").onclick = () => {
+  if (!personalState.memories.length) return;
+  if (!confirm("Hapus semua catatan memori?")) return;
+  personalState.memories = []; persistState(); renderMemoryList(); updateSettingsSummaries();
+};
+
+instEnabledToggle.onchange = () => { personalState.instructionsEnabled = instEnabledToggle.checked; persistState(); updateSettingsSummaries(); };
+document.getElementById("addInstBtn").onclick = () => {
+  const v = newInstInput.value.trim(); if (!v) return;
+  personalState.instructions.push(v); newInstInput.value = "";
+  persistState(); renderInstructionList(); updateSettingsSummaries();
+};
+document.getElementById("clearInstBtn").onclick = () => {
+  if (!personalState.instructions.length) return;
+  if (!confirm("Hapus semua petunjuk kustom? (Petunjuk bawaan default tetap aman)")) return;
+  personalState.instructions = []; persistState(); renderInstructionList(); updateSettingsSummaries();
+};
+
 document.getElementById("resetSettingsBtn").onclick = () => {
   limitTextMbEl.value = DEFAULT_LIMITS.textMb;
   limitBinMbEl.value = DEFAULT_LIMITS.binMb;
@@ -3226,15 +3584,83 @@ document.getElementById("saveSettingsBtn").onclick = () => {
   uploadLimits.textMb = Math.max(0.5, Math.min(50, Math.round(tMb * 2) / 2));
   uploadLimits.binMb = Math.max(1, Math.min(100, Math.round(bMb)));
   persistState();
-  closeSettingsModal();
-  statusLine.textContent = `Batas upload: ${uploadLimits.textMb} MB teks / ${uploadLimits.binMb} MB lampiran`;
-  setTimeout(() => { if (!isSending) { const s = getActiveSession(); statusLine.textContent = s ? s.title : "Siap"; } }, 2200);
+  updateSettingsSummaries();
+  showSettingsView("setViewHome");
 };
+
+document.getElementById("doExportBtn").onclick = () => {
+  const includeChats = document.getElementById("exportIncludeChats").checked;
+  const payload = {
+    app: "ai-hub-lokal",
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    personal: personalState,
+    uploadLimits,
+  };
+  if (includeChats) {
+    payload.sessions = serializeState().sessions;
+  }
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `ai-hub-ingatan-${new Date().toISOString().slice(0,10)}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  dataStatusMsg.textContent = includeChats ? "Berhasil mengekspor ingatan + tab percakapan." : "Berhasil mengekspor ingatan & pengaturan.";
+};
+
+document.getElementById("doImportBtn").onclick = () => { importFileInput.click(); };
+importFileInput.onchange = async () => {
+  const f = importFileInput.files[0]; if (!f) return;
+  try {
+    const data = JSON.parse(await f.text());
+    const mode = document.getElementById("importModeSel").value;
+    if (data.personal && typeof data.personal === "object") {
+      const mIn = Array.isArray(data.personal.memories) ? data.personal.memories.filter(x => typeof x === "string" && x.trim()) : [];
+      const iIn = Array.isArray(data.personal.instructions) ? data.personal.instructions.filter(x => typeof x === "string" && x.trim()) : [];
+      if (mode === "replace") {
+        personalState = {
+          memoryEnabled: data.personal.memoryEnabled !== false,
+          memories: mIn,
+          instructionsEnabled: data.personal.instructionsEnabled !== false,
+          instructions: iIn,
+        };
+      } else {
+        const mSet = new Set(personalState.memories); mIn.forEach(x => mSet.add(x));
+        const iSet = new Set(personalState.instructions); iIn.forEach(x => iSet.add(x));
+        personalState.memories = Array.from(mSet);
+        personalState.instructions = Array.from(iSet);
+      }
+    }
+    if (data.uploadLimits && typeof data.uploadLimits === "object") {
+      const tMb = Number(data.uploadLimits.textMb);
+      const bMb = Number(data.uploadLimits.binMb);
+      if (Number.isFinite(tMb) && tMb >= 0.5 && tMb <= 50) uploadLimits.textMb = tMb;
+      if (Number.isFinite(bMb) && bMb >= 1 && bMb <= 100) uploadLimits.binMb = bMb;
+    }
+    if (Array.isArray(data.sessions) && data.sessions.length) {
+      if (mode === "replace") {
+        sessions = data.sessions;
+      } else {
+        const ids = new Set(sessions.map(s => s.id));
+        data.sessions.forEach(s => { if (!ids.has(s.id)) sessions.push(s); });
+      }
+      if (!activeId && sessions[0]) activeId = sessions[0].id;
+      renderTabs(); renderActiveSession();
+    }
+    persistState(); updateSettingsSummaries();
+    dataStatusMsg.textContent = `Impor selesai (${mode === "replace" ? "mengganti semua data" : "digabung dengan data lama"}).`;
+  } catch (err) {
+    dataStatusMsg.textContent = "File tidak valid: " + err.message;
+  } finally {
+    importFileInput.value = "";
+  }
+};
+
 settingsModal.onclick = (e) => { if (e.target === settingsModal) closeSettingsModal(); };
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && settingsModal.classList.contains("open")) closeSettingsModal();
 });
-
 initApp();
 </script>
 </body>
@@ -3290,6 +3716,16 @@ class Handler(BaseHTTPRequestHandler):
                         SESSION_STORE["uploadLimits"] = {"textMb": t_mb, "binMb": b_mb}
                     except Exception:
                         pass
+                pers = body.get("personal")
+                if isinstance(pers, dict):
+                    mems = pers.get("memories") if isinstance(pers.get("memories"), list) else []
+                    insts = pers.get("instructions") if isinstance(pers.get("instructions"), list) else []
+                    SESSION_STORE["personal"] = {
+                        "memoryEnabled": bool(pers.get("memoryEnabled", True)),
+                        "memories": [str(x).strip()[:1000] for x in mems if str(x).strip()][:100],
+                        "instructionsEnabled": bool(pers.get("instructionsEnabled", True)),
+                        "instructions": [str(x).strip()[:2000] for x in insts if str(x).strip()][:50],
+                    }
                 self._send_json(200, {"ok": True})
             except Exception as e:
                 self._send_json(400, {"error": str(e)})
@@ -3317,6 +3753,7 @@ class Handler(BaseHTTPRequestHandler):
                 focus=body.get("focus", ""),
                 attachments=atts,
                 use_web=bool(body.get("use_web", False)),
+                personal=body.get("personal"),
             )
             self._send_json(200, res)
         except Exception as e:
