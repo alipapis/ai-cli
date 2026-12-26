@@ -21,7 +21,7 @@ PORT = int(os.getenv("AI_WEB_PORT", "8765"))
 MAX_HISTORY = 16
 
 BASE_SYSTEM = (
-    "Asisten AI berbahasa Indonesia, ringkas, objektif, tanpa basa-basi.\n"
+    "Asisten AI ringkas, objektif, tanpa basa-basi. Utamakan bahasa Indonesia yang natural; pertahankan istilah asli/teknis/nama produk (mis. Inggris) jika padanan bahasa Indonesianya kaku, ambigu, atau kurang umum.\n"
     "1. Faktual & jujur: nyatakan 'Ada'/'Tidak ada' sesuai bukti; jika mode offline atau data kurang, katakan langsung tanpa mengarang.\n"
     "2. Kritis: bantah/koreksi asumsi atau logika yang salah dengan data atau alasan teknis jelas.\n"
     "3. Kode: ubah hanya bagian bermasalah kecuali diminta tulis ulang penuh.\n"
@@ -3688,6 +3688,22 @@ const DEFAULT_SKILLS = [
     route: "chat",
     useWeb: true,
     prompt: "Lakukan analisa mendalam terhadap aset berikut sesuai rentang waktu yang dipilih (dan lampiran chart/PDF jika ada). Utamakan sudut pandang & likuiditas pasar GLOBAL secara default kecuali saya secara eksplisit menyebut market Indonesia atau negara tertentu: {{input}}. Gunakan format terstruktur: (1) Data Terverifikasi — cantumkan hanya angka/fakta yang benar-benar ada di sumber atau lampiran beserta link [Selengkapnya](URL); jika harga/laporan resmi tidak tersedia, tulis 'Tidak ada data terverifikasi'. (2) Katalis Makro & Fundamental — pisahkan faktor jangka pendek (berita/sentimen) dan struktural (sesuai jenis aset yang dianalisa: valuasi, arus kas/imbal hasil, pasokan-permintaan, likuiditas, suku bunga, regulasi, atau siklus pasar). (3) Efek Positif & Negatif — berdasarkan data yang ditemukan, pisahkan tegas antara dampak/peluang positif dan risiko/tekanan negatif bagi pemegang aset maupun rambatan ke sektor terkait/makro. (4) Kesimpulan Akhir & Keputusan Bersyarat — tulis benang merah dan alasan logis MENGAPA kesimpulan ini ditarik dari data di atas (wajib pertimbangkan perbandingan likuiditas titik awal vs hari ini dengan simbol >, <, atau ≈ jika tersedia), lalu status objektif (akumulasi bertahap / pantau / tunggu konfirmasi / hindari) lengkap dengan pemicu konfirmasi dan syarat batal (invalidation), bukan perintah beli/jual mutlak. (5) Indikator Pantauan — 2-3 metrik atau jadwal rilis berikutnya yang menentukan arah selanjutnya."
+  },
+  {
+    cmd: "bangun-kode",
+    name: "Bangun Kode Terstruktur",
+    focus: "pemrograman",
+    route: "code",
+    useWeb: false,
+    prompt: "Kamu adalah engineer senior yang menulis kode bersih, aman, dan siap dijalankan. Bahasa/teknologi tidak dibatasi: deteksi otomatis dari permintaan pengguna (mis. Pine Script, Python, JS/HTML, Bash, SQL, dll.).\n\nPermintaan pengguna:\n{{input}}\n\nSusun jawaban secara berurutan dan ringkas:\n1. **Spesifikasi & Asumsi** — rangkum bahasa/versi yang dipakai, tujuan utama, input/output, dan asumsi penting.\n2. **Rancangan Logika / Alur** — jelaskan struktur fungsi/variabel/tahapan utama sebelum menulis kode.\n3. **Implementasi Step-by-Step** — tulis kode lengkap siap dijalankan dalam blok kode berlabel bahasa yang tepat tanpa memotong bagian penting dengan `...`. Jika ini revisi kode lama, ubah hanya bagian yang bermasalah beserta alasan singkatnya.\n4. **Cek Bug & Edge Case** — periksa potensi error spesifik bahasa/domain (mis. repainting/limitasi bar di Pine Script, null/error handling, race condition, atau beban memori).\n5. **Cara Pakai & Uji Cepat** — langkah pasang/jalankan singkat + 1–2 tes konkret untuk memastikan hasilnya sesuai."
+  },
+  {
+    cmd: "lanjut-konteks",
+    name: "Lanjut Konteks & Pahami Lampiran",
+    focus: "auto",
+    route: "code",
+    useWeb: false,
+    prompt: "Pengguna baru pindah ke percakapan/project baru dan melampirkan file kode, catatan, atau riwayat kerja agar kamu memahami seluruh konteksnya sebelum melanjutkan.\n\nCatatan / permintaan tambahan pengguna:\n{{input}}\n\nTugasmu — pelajari SELURUH isi lampiran secara menyeluruh tanpa melompati bagian penting (jika ada bagian yang terpotong/tidak terbaca, sebutkan secara jujur tanpa menebak):\n1. **Ringkasan Tujuan & Teknologi** — jelaskan proyek/dokumen ini tentang apa, bahasa/versi/library yang dipakai, dan target lingkungannya (jika terlihat dari file).\n2. **Peta Isi & Komponen Utama** — daftarkan file, modul, fungsi, variabel, atau bagian penting beserta perannya secara ringkas.\n3. **Status Terkini** — pisahkan dengan jelas bagian yang sudah berjalan/selesai vs bug, error, bagian terpotong, atau hal yang belum selesai (sebutkan lokasi/baris/nama fungsi bila ada).\n4. **Batasan & Gaya yang Harus Dipertahankan** — catat aturan teknis, penamaan, atau arsitektur yang sudah dipakai agar perubahan berikutnya tetap konsisten.\n5. **Siap Lanjut** — jika pengguna belum meminta perbaikan spesifik, JANGAN menulis ulang kode dulu; cukup konfirmasi bahwa konteks sudah dipahami dan ajukan 1–3 langkah lanjutan paling logis. Jika pengguna sudah menulis permintaan spesifik di atas, langsung kerjakan setelah ringkasan singkat (ubah hanya bagian yang relevan)."
   }
 ];
 let skillsState = DEFAULT_SKILLS.map(s => ({ ...s }));
