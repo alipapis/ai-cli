@@ -120,6 +120,8 @@ SESSION_STORE = {
         "baseOverride": "",
     },
     "skills": None,
+    "projects": [],
+    "activeProjectId": None,
 }
 
 
@@ -981,7 +983,7 @@ def fetch_liquidity_compare(query: str, web_range: str = ""):
     }
 
 
-def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_web: bool = False, personal=None, search_query: str = "", web_range: str = ""):
+def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_web: bool = False, personal=None, search_query: str = "", web_range: str = "", project=None):
     att_list = _norm_attachments(attachments)
     has_binary = any(a.get("kind") == "binary" for a in att_list)
     has_image = any(a.get("kind") == "image" for a in att_list)
@@ -999,10 +1001,31 @@ def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_
         insts = [str(x).strip() for x in (pers.get("instructions") or []) if str(x).strip()]
         if insts:
             sys_prompt += "\n\n[PETUNJUK KUSTOM PENGGUNA]\n" + "\n".join(f"- {x}" for x in insts)
-    if pers.get("memoryEnabled", True):
+    proj = project if isinstance(project, dict) and project.get("id") else None
+    use_global_mem = bool(proj.get("includeGlobalMemory", False)) if proj else True
+    if use_global_mem and pers.get("memoryEnabled", True):
         mems = [str(x).strip() for x in (pers.get("memories") or []) if str(x).strip()]
         if mems:
             sys_prompt += "\n\n[MEMORI PENGGUNA]\n" + "\n".join(f"- {x}" for x in mems)
+    if proj:
+        p_name = str(proj.get("name") or "Project").strip()[:80]
+        p_inst = str(proj.get("instructions") or "").strip()[:4000]
+        p_mems = [str(x).strip() for x in (proj.get("memories") or []) if str(x).strip()][:40]
+        p_refs = [r for r in (proj.get("refs") or []) if isinstance(r, dict) and str(r.get("content") or "").strip()][:10]
+        p_lines = [f"[KONTEKS PROJECT TERISOLASI: {p_name}]"]
+        p_lines.append("Jaga konteks percakapan, memori, dan file referensi ini terisolasi di dalam project ini saja (jangan mengacu ke project lain).")
+        if p_inst:
+            p_lines.append("Petunjuk Khusus Project:\n" + p_inst)
+        if p_mems:
+            p_lines.append("Memori Khusus Project:\n" + "\n".join(f"- {m}" for m in p_mems))
+        if p_refs:
+            ref_parts = []
+            for r in p_refs:
+                rn = str(r.get("name") or "referensi.txt").strip()[:80]
+                rc = str(r.get("content") or "").strip()[:12000]
+                ref_parts.append(f"--- {rn} ---\n{rc}")
+            p_lines.append("File Referensi Project:\n" + "\n\n".join(ref_parts))
+        sys_prompt += "\n\n" + "\n\n".join(p_lines)
     trimmed_msgs = list(messages[-MAX_HISTORY:])
     if use_web:
         raw_q = (search_query or "").strip() or next((m.get("content", "") for m in reversed(trimmed_msgs) if m.get("role") == "user"), "")
@@ -1565,6 +1588,31 @@ HTML_PAGE = r"""<!doctype html>
   }
   .theme-btn:hover { border-color: var(--accent); background: var(--surface-hover); }
   .head-title { font-size: 13.5px; color: var(--muted); }
+  .proj-chip {
+    display: none; align-items: center; gap: 6px;
+    font-size: 11.5px; font-weight: 600; color: var(--accent);
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 999px; padding: 2px 9px; white-space: nowrap; max-width: 210px;
+  }
+  .proj-chip.show { display: inline-flex; }
+  .proj-chip-name { overflow: hidden; text-overflow: ellipsis; }
+  .proj-chip-x {
+    border: none; background: transparent; color: var(--muted); cursor: pointer;
+    font-size: 13px; line-height: 1; padding: 0 2px;
+  }
+  .proj-chip-x:hover { color: var(--text); }
+  .proj-card {
+    border: 1px solid var(--border); background: var(--bg);
+    border-radius: 12px; padding: 11px 13px; display: flex; flex-direction: column; gap: 7px;
+  }
+  .proj-card.active { border-color: var(--accent); }
+  .proj-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .proj-meta { font-size: 11.5px; color: var(--muted); }
+  .proj-ref-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 9px;
+    padding: 5px 9px; font-size: 12px;
+  }
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--border) transparent;
@@ -2118,6 +2166,12 @@ HTML_PAGE = r"""<!doctype html>
       <span class="status-pill" id="skillsCount" style="margin-left:auto">2</span>
     </button>
 
+    <button type="button" class="side-nav-btn" id="openProjectsBtn" title="Projects & memori terisolasi">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+      <span>Projects</span>
+      <span class="status-pill" id="projectsCount" style="margin-left:auto">0</span>
+    </button>
+
     <div class="sec-label">Fokus Bidang</div>
     <input id="focusInput" class="focus-input" placeholder="cth: ekonomi + matematika">
     <div class="focus-pills">
@@ -2150,6 +2204,7 @@ HTML_PAGE = r"""<!doctype html>
           <svg class="icon-side" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
         </button>
         <span class="head-title" id="statusLine">Siap</span>
+        <span class="proj-chip" id="activeProjChip" title="Project aktif (memori terisolasi)"><span class="proj-chip-name" id="activeProjName"></span><button type="button" class="proj-chip-x" id="exitProjBtn" title="Keluar dari project">×</button></span>
       </div>
       <div class="head-right">
         <span class="head-title head-focus" id="focusBadge"></span>
@@ -2234,6 +2289,46 @@ HTML_PAGE = r"""<!doctype html>
       </div>
     </footer>
   </main>
+
+  <div class="modal-backdrop" id="projectsModal" aria-hidden="true">
+    <div class="modal" style="width:min(700px,100%)" role="dialog" aria-labelledby="projectsModalTitle">
+      <div class="modal-head">
+        <span id="projectsModalTitle">Projects &amp; Memori Terisolasi</span>
+        <button class="theme-btn" id="closeProjectsBtn">Tutup</button>
+      </div>
+      <div style="font-size:12.5px;color:var(--muted);margin-bottom:12px">
+        Setiap project punya <b>petunjuk</b>, <b>memori</b>, dan <b>file referensi</b> sendiri yang terpisah dari chat umum &amp; project lain. Aman untuk RAM/microSD.
+      </div>
+      <div id="projectsList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px"></div>
+      <div class="set-card">
+        <div style="font-size:13px;font-weight:600;color:var(--text)" id="projFormTitle">+ Buat Project Baru</div>
+        <div class="skill-form-row">
+          <input id="projNameInput" class="set-input" placeholder="Nama project (cth: Trading QT Pine Script)">
+          <input id="projFocusInput" class="set-input" placeholder="Fokus default (opsional, cth: pemrograman)">
+        </div>
+        <textarea id="projInstInput" class="set-textarea" rows="2" placeholder="Petunjuk khusus project (aturan gaya, tujuan, batasan teknis)..."></textarea>
+        <textarea id="projMemInput" class="set-textarea" rows="2" placeholder="Memori khusus project (1 fakta per baris; terisolasi dari project lain)..."></textarea>
+        <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);cursor:pointer">
+          <input type="checkbox" id="projIncludeGlobal">
+          <span>Ikutkan Memori Global dari Pengaturan (default mati agar benar-benar terisolasi)</span>
+        </label>
+        <div style="display:flex;flex-direction:column;gap:6px;margin-top:2px">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <span style="font-size:12px;font-weight:600;color:var(--text)">File Referensi Project (teks/kode)</span>
+            <div style="display:flex;gap:6px;align-items:center">
+              <input type="file" id="projRefFileInput" multiple accept=".txt,.md,.py,.js,.ts,.json,.csv,.pine,.html,.css,.sh,.sql,.yaml,.yml" hidden>
+              <button type="button" class="mini-btn" id="projRefUploadBtn">+ Upload File</button>
+            </div>
+          </div>
+          <div id="projRefsList" style="display:flex;flex-direction:column;gap:4px"></div>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
+          <button type="button" class="mini-btn" id="projCancelEditBtn" style="display:none">Batal edit</button>
+          <button type="button" class="set-save-btn" id="projSaveBtn">+ Simpan Project</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <div class="modal-backdrop" id="skillsModal" aria-hidden="true">
     <div class="modal" style="width:min(680px,100%)" role="dialog" aria-labelledby="skillsModalTitle">
@@ -2848,6 +2943,18 @@ const DEFAULT_SKILLS = [
 ];
 let skillsState = DEFAULT_SKILLS.map(s => ({ ...s }));
 let editingSkillIdx = -1;
+let projectsState = [];
+let activeProjectId = null;
+let editingProjectId = null;
+let draftProjRefs = [];
+function getProjectById(pid) {
+  if (!pid) return null;
+  return projectsState.find(pr => pr.id === pid) || null;
+}
+function getSessionProject(sess) {
+  const pid = (sess && sess.projectId !== undefined) ? sess.projectId : activeProjectId;
+  return getProjectById(pid);
+}
 function getMaxTextBytes() { return Math.round((uploadLimits.textMb || 2) * 1024 * 1024); }
 function getMaxBinBytes() { return Math.round((uploadLimits.binMb || 20) * 1024 * 1024); }
 const themeToggle = document.getElementById("themeToggle");
@@ -2918,7 +3025,7 @@ function serializeState() {
       return it;
     }),
   }));
-  return { sessions: cleanSessions, activeId, sessionSeq, theme: currentTheme, uploadLimits, personal: personalState, skills: skillsState };
+  return { sessions: cleanSessions, activeId, sessionSeq, theme: currentTheme, uploadLimits, personal: personalState, skills: skillsState, projects: projectsState, activeProjectId };
 }
 
 let _saveTimer = null;
@@ -2965,6 +3072,23 @@ function hydrateState(st) {
       prompt: String(s.prompt).slice(0, 4000),
     }));
   }
+  if (Array.isArray(st.projects)) {
+    projectsState = st.projects.filter(pr => pr && pr.id && pr.name).map(pr => ({
+      id: String(pr.id).slice(0, 48),
+      name: String(pr.name).slice(0, 80),
+      focus: String(pr.focus || "").slice(0, 120),
+      instructions: String(pr.instructions || "").slice(0, 4000),
+      memories: Array.isArray(pr.memories) ? pr.memories.map(x => String(x).trim()).filter(Boolean).slice(0, 40) : [],
+      includeGlobalMemory: !!pr.includeGlobalMemory,
+      refs: Array.isArray(pr.refs) ? pr.refs.filter(r => r && r.content).map(r => ({ name: String(r.name || "ref.txt").slice(0, 80), content: String(r.content).slice(0, 12000) })).slice(0, 10) : [],
+    }));
+  }
+  if (st.activeProjectId && projectsState.some(pr => pr.id === st.activeProjectId)) {
+    activeProjectId = st.activeProjectId;
+  } else {
+    activeProjectId = null;
+  }
+  if (typeof updateProjectsUI === "function") updateProjectsUI();
   if (st.theme === "light" || st.theme === "dark") {
     currentTheme = st.theme;
     rootEl.setAttribute("data-theme", currentTheme);
@@ -3322,6 +3446,7 @@ function createSession(title) {
     items: [],
     focus: focusInput.value.trim(),
     route: routeSel.value,
+    projectId: activeProjectId || null,
   };
   sessions.unshift(s);
   activeId = s.id;
@@ -3333,13 +3458,19 @@ function shortenTitle(txt) {
   if (!clean) return "Percakapan baru";
   return clean.length > 28 ? clean.slice(0, 27) + "…" : clean;
 }
+function getVisibleSessions() {
+  return sessions.filter(s => (s.projectId || null) === (activeProjectId || null));
+}
 function renderTabs() {
-  tabCountEl.textContent = String(sessions.length);
-  if (!sessions.length) {
-    tabListEl.innerHTML = `<div class="tab-empty">Tab muncul otomatis saat chat dimulai.</div>`;
+  const vis = getVisibleSessions();
+  tabCountEl.textContent = String(vis.length);
+  if (!vis.length) {
+    tabListEl.innerHTML = activeProjectId
+      ? `<div class="tab-empty">Belum ada chat di project ini.</div>`
+      : `<div class="tab-empty">Tab muncul otomatis saat chat dimulai.</div>`;
     return;
   }
-  tabListEl.innerHTML = sessions.map(s => {
+  tabListEl.innerHTML = vis.map(s => {
     const cls = s.id === activeId ? "tab-item active" : "tab-item";
     return `<div class="${cls}" data-sid="${s.id}" title="${esc(s.title)}">` +
       `<span class="tab-title">${esc(s.title)}</span>` +
@@ -4278,6 +4409,7 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
         personal: personalState,
         search_query: searchQuery || "",
         web_range: selectedWebRange.id,
+        project: getSessionProject(session),
       }),
     });
     const data = await res.json();
@@ -4518,6 +4650,8 @@ document.getElementById("doExportBtn").onclick = () => {
     personal: personalState,
     uploadLimits,
     skills: skillsState,
+    projects: projectsState,
+    activeProjectId,
   };
   if (includeChats) {
     payload.sessions = serializeState().sessions;
@@ -4570,6 +4704,18 @@ importFileInput.onchange = async () => {
         skillsState = Array.from(byCmd.values());
       }
       if (typeof updateSkillsBadge === "function") updateSkillsBadge();
+    }
+    if (Array.isArray(data.projects)) {
+      const pIn = data.projects.filter(pr => pr && pr.id && pr.name);
+      if (mode === "replace") {
+        projectsState = pIn;
+        activeProjectId = data.activeProjectId && projectsState.some(pr => pr.id === data.activeProjectId) ? data.activeProjectId : null;
+      } else {
+        const byId = new Map(projectsState.map(pr => [pr.id, pr]));
+        pIn.forEach(pr => byId.set(pr.id, pr));
+        projectsState = Array.from(byId.values());
+      }
+      if (typeof updateProjectsUI === "function") updateProjectsUI();
     }
     if (Array.isArray(data.sessions) && data.sessions.length) {
       if (mode === "replace") {
@@ -4913,6 +5059,200 @@ window.pickSlash = (cmd) => {
   inputEl.focus();
 };
 
+// ---- Tahap 3: Projects & Memori Terisolasi ----
+const projectsModal = document.getElementById("projectsModal");
+const projectsCountEl = document.getElementById("projectsCount");
+const projectsListEl = document.getElementById("projectsList");
+const activeProjChip = document.getElementById("activeProjChip");
+const activeProjName = document.getElementById("activeProjName");
+const exitProjBtn = document.getElementById("exitProjBtn");
+const projFormTitle = document.getElementById("projFormTitle");
+const projNameInput = document.getElementById("projNameInput");
+const projFocusInput = document.getElementById("projFocusInput");
+const projInstInput = document.getElementById("projInstInput");
+const projMemInput = document.getElementById("projMemInput");
+const projIncludeGlobal = document.getElementById("projIncludeGlobal");
+const projRefsList = document.getElementById("projRefsList");
+const projRefFileInput = document.getElementById("projRefFileInput");
+const projCancelEditBtn = document.getElementById("projCancelEditBtn");
+
+function updateProjectsUI() {
+  if (projectsCountEl) projectsCountEl.textContent = String(projectsState.length);
+  const cur = getProjectById(activeProjectId);
+  if (activeProjChip && activeProjName) {
+    activeProjChip.classList.toggle("show", !!cur);
+    activeProjName.textContent = cur ? `Project: ${cur.name}` : "";
+  }
+}
+function resetProjectForm() {
+  editingProjectId = null;
+  draftProjRefs = [];
+  projFormTitle.textContent = "+ Buat Project Baru";
+  projNameInput.value = "";
+  projFocusInput.value = "";
+  projInstInput.value = "";
+  projMemInput.value = "";
+  projIncludeGlobal.checked = false;
+  projCancelEditBtn.style.display = "none";
+  renderProjDraftRefs();
+}
+function renderProjDraftRefs() {
+  if (!projRefsList) return;
+  if (!draftProjRefs.length) {
+    projRefsList.innerHTML = `<div style="font-size:11.5px;color:var(--muted)">Belum ada file referensi.</div>`;
+    return;
+  }
+  projRefsList.innerHTML = draftProjRefs.map((r, i) =>
+    `<div class="proj-ref-item"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.name)} <span style="color:var(--muted);font-size:11px">(${Math.max(1, Math.round(r.content.length/1024))} KB)</span></span>` +
+    `<button type="button" class="mini-btn" onclick="removeDraftProjRef(${i})">Hapus</button></div>`
+  ).join("");
+}
+window.removeDraftProjRef = (i) => {
+  draftProjRefs.splice(i, 1);
+  renderProjDraftRefs();
+};
+function renderProjectsList() {
+  if (!projectsListEl) return;
+  if (!projectsState.length) {
+    projectsListEl.innerHTML = `<div style="font-size:12.5px;color:var(--muted);padding:6px 0">Belum ada project. Buat project pertama di bawah.</div>`;
+    return;
+  }
+  projectsListEl.innerHTML = projectsState.map(pr => {
+    const isAct = pr.id === activeProjectId;
+    const chatCnt = sessions.filter(s => (s.projectId || null) === pr.id).length;
+    const refCnt = Array.isArray(pr.refs) ? pr.refs.length : 0;
+    const memCnt = Array.isArray(pr.memories) ? pr.memories.length : 0;
+    return `<div class="proj-card${isAct ? " active" : ""}">` +
+      `<div class="proj-card-head">` +
+        `<div><b style="font-size:13.5px;color:var(--text)">${esc(pr.name)}</b>` +
+        `<div class="proj-meta">${chatCnt} chat · ${memCnt} memori · ${refCnt} referensi${pr.includeGlobalMemory ? " · ikut global" : " · terisolasi"}</div></div>` +
+        `<div style="display:flex;gap:6px;flex-wrap:wrap">` +
+          `<button type="button" class="mini-btn" onclick="activateProject('${esc(pr.id)}')">${isAct ? "Aktif" : "Aktifkan"}</button>` +
+          `<button type="button" class="mini-btn" onclick="editProject('${esc(pr.id)}')">Edit</button>` +
+          `<button type="button" class="mini-btn" onclick="deleteProject('${esc(pr.id)}')">Hapus</button>` +
+        `</div>` +
+      `</div>` +
+      (pr.instructions ? `<div style="font-size:12px;color:var(--muted);white-space:pre-wrap;max-height:54px;overflow:hidden">${esc(pr.instructions.slice(0, 180))}${pr.instructions.length > 180 ? "…" : ""}</div>` : "") +
+    `</div>`;
+  }).join("");
+}
+window.activateProject = (pid) => {
+  activeProjectId = pid || null;
+  const pr = getProjectById(activeProjectId);
+  updateProjectsUI();
+  const vis = getVisibleSessions();
+  if (vis.length) {
+    activeId = vis[0].id;
+    renderActiveSession();
+  } else {
+    activeId = null;
+    if (pr && pr.focus) setFocus(pr.focus, false);
+    renderActiveSession();
+  }
+  renderTabs();
+  renderProjectsList();
+  persistState();
+  projectsModal.classList.remove("open");
+  projectsModal.setAttribute("aria-hidden", "true");
+};
+window.editProject = (pid) => {
+  const pr = getProjectById(pid);
+  if (!pr) return;
+  editingProjectId = pr.id;
+  projFormTitle.textContent = `Edit Project: ${pr.name}`;
+  projNameInput.value = pr.name || "";
+  projFocusInput.value = pr.focus || "";
+  projInstInput.value = pr.instructions || "";
+  projMemInput.value = (pr.memories || []).join("\n");
+  projIncludeGlobal.checked = !!pr.includeGlobalMemory;
+  draftProjRefs = (pr.refs || []).map(r => ({ name: r.name, content: r.content }));
+  projCancelEditBtn.style.display = "inline-flex";
+  renderProjDraftRefs();
+  projNameInput.focus();
+};
+window.deleteProject = (pid) => {
+  const pr = getProjectById(pid);
+  if (!pr) return;
+  if (!confirm(`Hapus project "${pr.name}"? Tab chat di dalamnya akan dipindahkan ke chat umum.`)) return;
+  projectsState = projectsState.filter(x => x.id !== pid);
+  sessions.forEach(s => { if (s.projectId === pid) s.projectId = null; });
+  if (activeProjectId === pid) activeProjectId = null;
+  if (editingProjectId === pid) resetProjectForm();
+  updateProjectsUI();
+  renderTabs();
+  renderProjectsList();
+  persistState();
+};
+if (exitProjBtn) {
+  exitProjBtn.onclick = () => {
+    activeProjectId = null;
+    updateProjectsUI();
+    const vis = getVisibleSessions();
+    activeId = vis.length ? vis[0].id : null;
+    renderTabs();
+    renderActiveSession();
+    persistState();
+  };
+}
+document.getElementById("openProjectsBtn").onclick = () => {
+  renderProjectsList();
+  renderProjDraftRefs();
+  projectsModal.classList.add("open");
+  projectsModal.setAttribute("aria-hidden", "false");
+};
+document.getElementById("closeProjectsBtn").onclick = () => {
+  projectsModal.classList.remove("open");
+  projectsModal.setAttribute("aria-hidden", "true");
+};
+projectsModal.onclick = (e) => {
+  if (e.target === projectsModal) {
+    projectsModal.classList.remove("open");
+    projectsModal.setAttribute("aria-hidden", "true");
+  }
+};
+projCancelEditBtn.onclick = resetProjectForm;
+document.getElementById("projRefUploadBtn").onclick = () => projRefFileInput.click();
+projRefFileInput.onchange = async () => {
+  const files = Array.from(projRefFileInput.files || []);
+  for (const f of files) {
+    if (draftProjRefs.length >= 10) { alert("Maksimal 10 file referensi per project."); break; }
+    const text = (await f.text()).slice(0, 12000);
+    if (text.trim()) draftProjRefs.push({ name: f.name, content: text });
+  }
+  projRefFileInput.value = "";
+  renderProjDraftRefs();
+};
+document.getElementById("projSaveBtn").onclick = () => {
+  const name = projNameInput.value.trim();
+  if (!name) { projNameInput.focus(); return; }
+  const obj = {
+    id: editingProjectId || ("p" + Date.now().toString(36)),
+    name: name.slice(0, 80),
+    focus: projFocusInput.value.trim().slice(0, 120),
+    instructions: projInstInput.value.trim().slice(0, 4000),
+    memories: projMemInput.value.split(/\r?\n/).map(x => x.trim()).filter(Boolean).slice(0, 40),
+    includeGlobalMemory: !!projIncludeGlobal.checked,
+    refs: draftProjRefs.map(r => ({ name: r.name, content: r.content })).slice(0, 10),
+  };
+  if (editingProjectId) {
+    const idx = projectsState.findIndex(x => x.id === editingProjectId);
+    if (idx >= 0) projectsState[idx] = obj;
+  } else {
+    projectsState.unshift(obj);
+  }
+  resetProjectForm();
+  updateProjectsUI();
+  renderProjectsList();
+  persistState();
+};
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && projectsModal.classList.contains("open")) {
+    projectsModal.classList.remove("open");
+    projectsModal.setAttribute("aria-hidden", "true");
+  }
+});
+
+updateProjectsUI();
 updateSkillsBadge();
 initApp();
 </script>
@@ -5029,6 +5369,7 @@ class Handler(BaseHTTPRequestHandler):
                 personal=body.get("personal"),
                 search_query=body.get("search_query", ""),
                 web_range=str(body.get("web_range") or ""),
+                project=body.get("project"),
             )
             self._send_json(200, res)
         except Exception as e:
