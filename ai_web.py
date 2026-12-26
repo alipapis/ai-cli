@@ -1695,13 +1695,22 @@ HTML_PAGE = r"""<!doctype html>
     line-height: 1.72;
     font-size: 15.2px;
   }
-  .ai-body h1, .ai-body h2, .ai-body h3 { margin: 16px 0 8px; font-weight: 600; line-height: 1.35; }
+  .ai-body h1, .ai-body h2, .ai-body h3, .ai-body h4 { margin: 16px 0 8px; font-weight: 600; line-height: 1.35; }
   .ai-body h1 { font-size: 1.35em; }
   .ai-body h2 { font-size: 1.18em; }
   .ai-body h3 { font-size: 1.04em; color: var(--accent); }
+  .ai-body h4 { font-size: 0.98em; color: var(--text); }
   .ai-body p { margin: 9px 0; }
   .ai-body ul, .ai-body ol { margin: 8px 0 8px 22px; }
   .ai-body li { margin: 4px 0; }
+  .ai-body li > ul, .ai-body li > ol { margin: 4px 0 4px 20px; }
+  .ai-body input[type="checkbox"] { accent-color: var(--accent); margin-right: 6px; vertical-align: middle; }
+  .ai-body blockquote {
+    margin: 10px 0; padding: 6px 14px; border-left: 3px solid var(--accent);
+    background: var(--surface); border-radius: 0 8px 8px 0; color: var(--muted);
+  }
+  .ai-body blockquote p { margin: 4px 0; }
+  .ai-body del { color: var(--muted); }
   .ai-body hr { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
   .ai-body code {
     background: var(--surface); padding: 1px 6px; border-radius: 6px;
@@ -1711,6 +1720,11 @@ HTML_PAGE = r"""<!doctype html>
   .ai-body table, .status-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
   .ai-body th, .ai-body td, .status-table th, .status-table td {
     text-align: left; padding: 9px 11px; border-bottom: 1px solid var(--border); vertical-align: top;
+    word-break: normal; overflow-wrap: break-word;
+  }
+  .ai-body th:first-child, .ai-body td:first-child,
+  .status-table th:first-child, .status-table td:first-child {
+    min-width: 110px;
   }
   .ai-body th, .status-table th { color: var(--text); font-weight: 600; background: var(--surface); }
   .code-box { margin: 12px 0; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--code-bg); }
@@ -2199,6 +2213,8 @@ HTML_PAGE = r"""<!doctype html>
     .head-focus { display: none; }
   }
 </style>
+<script defer src="https://cdn.jsdelivr.net/npm/marked@15.0.7/marked.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/dompurify@3.2.4/dist/purify.min.js"></script>
 </head>
 <body>
   <div class="side-backdrop" id="sideBackdrop"></div>
@@ -3988,6 +4004,7 @@ function esc(s) {
 function inlineMd(s) {
   return s
     .replace(/`([^`]+)`/g, (_, c) => `<code>${c}</code>`)
+    .replace(/(<code>[\s\S]*?<\/code>)|&lt;br\s*\/?&gt;/gi, (m, code) => code ? code : "<br>")
     .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => {
       const cleanUrl = url.replace(/"/g, "&quot;");
       if (/^selengkapnya$/i.test(label.trim())) {
@@ -4058,6 +4075,42 @@ function renderMd(raw) {
     const id = mathStore.length; mathStore.push({ expr: expr.trim(), display: false });
     return `${pre}@@MATH_${id}@@`;
   });
+  if (window.marked && typeof window.marked.parse === "function" && window.DOMPurify && typeof window.DOMPurify.sanitize === "function") {
+    try {
+      const rawHtml = window.marked.parse(text, { gfm: true, breaks: true });
+      let safe = window.DOMPurify.sanitize(rawHtml, {
+        USE_PROFILES: { html: true },
+        FORBID_TAGS: ["style", "script", "iframe", "object", "embed", "form"],
+        ADD_ATTR: ["target", "rel", "data-url-tip"]
+      });
+      // Wrap tables for horizontal scrolling on narrow screens
+      safe = safe.replace(/<table>/gi, '<div class="table-wrap"><table>').replace(/<\/table>/gi, '</table></div>');
+      // Enhance links: target=_blank + Selengkapnya ↗ pill
+      safe = safe.replace(/<a\s+([^>]*href=["'](https?:\/\/[^"']+)["'][^>]*)>([\s\S]*?)<\/a>/gi, (m, attrs, url, label) => {
+        const cleanLabel = label.replace(/<[^>]+>/g, "").trim();
+        if (/^selengkapnya$/i.test(cleanLabel)) {
+          let host = url;
+          try { host = new URL(url.replace(/&amp;/g, "&")).hostname.replace(/^www\./, ""); } catch {}
+          return `<a class="cite-link" href="${url}" target="_blank" rel="noopener noreferrer" data-url-tip="${esc(host)} — ${url.replace(/"/g, "&quot;")}">Selengkapnya ↗</a>`;
+        }
+        return `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+      });
+      // Restore protected code/mermaid boxes and math nodes after sanitization
+      safe = safe
+        .replace(/<p>\s*@@CODE_(\d+)@@\s*<\/p>/g, (_, n) => blocks[+n] || "")
+        .replace(/@@CODE_(\d+)@@/g, (_, n) => blocks[+n] || "")
+        .replace(/@@MATH_(\d+)@@/g, (_, idx) => {
+          const item = mathStore[+idx];
+          if (!item) return "";
+          return item.display
+            ? `<span class="math-node math-display" data-math="${+idx}">${esc("$$" + item.expr + "$$")}</span>`
+            : `<span class="math-node" data-math="${+idx}">${esc("$" + item.expr + "$")}</span>`;
+        });
+      return safe;
+    } catch (e) {
+      // Fall through to built-in regex parser
+    }
+  }
   const lines = esc(text).split("\n");
   let out = [], i = 0;
   while (i < lines.length) {
