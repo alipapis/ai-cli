@@ -1600,16 +1600,7 @@ HTML_PAGE = r"""<!doctype html>
   <aside id="sidebar">
     <div class="brand-row">
       <div class="brand">
-        <svg class="logo-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-          <rect x="1" y="1" width="26" height="26" rx="7" fill="var(--logo-bg)" stroke="var(--border)" stroke-width="1.2"/>
-          <path d="M14 14L8 8M14 14L20 8M14 14L8 20M14 14L20 20" stroke="var(--logo-line)" stroke-width="1.4" stroke-linecap="round"/>
-          <circle cx="8" cy="8" r="2.2" fill="var(--ok)"/>
-          <circle cx="20" cy="8" r="2.2" fill="var(--accent)"/>
-          <circle cx="8" cy="20" r="2.2" fill="var(--accent)"/>
-          <circle cx="20" cy="20" r="2.2" fill="var(--muted)"/>
-          <circle cx="14" cy="14" r="3.4" fill="var(--logo-core)"/>
-          <circle cx="14" cy="14" r="1.4" fill="var(--logo-bg)"/>
-        </svg>
+        <svg class="logo-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true"><defs><filter id="sketch-side" x="-15%" y="-15%" width="130%" height="130%"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="3" result="noise"/><feDisplacementMap in="SourceGraphic" in2="noise" scale="0.75" xChannelSelector="R" yChannelSelector="G"/></filter></defs><g filter="url(#sketch-side)"><rect x="1.2" y="1.2" width="25.6" height="25.6" rx="7.2" fill="var(--logo-bg)" stroke="var(--border)" stroke-width="1.2"/><path d="M14 6.1a7.9 7.9 0 0 1 7.6 5.8" stroke="var(--accent)" stroke-width="2.1" stroke-linecap="round"/><path d="M14 21.9a7.9 7.9 0 0 1-7.6-5.8" stroke="var(--accent)" stroke-width="2.1" stroke-linecap="round"/><path d="M21.2 15.2a7.9 7.9 0 0 1-5.1 6.3" stroke="var(--accent)" stroke-width="1.3" stroke-linecap="round" stroke-dasharray="1.8 1.5" opacity=".75"/><path d="M6.8 12.8a7.9 7.9 0 0 1 5.1-6.3" stroke="var(--accent)" stroke-width="1.3" stroke-linecap="round" stroke-dasharray="1.8 1.5" opacity=".75"/><circle cx="14" cy="14" r="3.45" fill="var(--accent)"/><circle cx="14" cy="14" r="3.7" stroke="var(--accent)" stroke-width="0.6" opacity=".5"/></g></svg>
         AI Hub Lokal
       </div>
       <button class="side-close-btn has-tip" id="closeSidebarBtn" data-tip="Tutup sidebar" aria-label="Tutup sidebar">
@@ -1630,8 +1621,6 @@ HTML_PAGE = r"""<!doctype html>
     <div class="focus-pills">
       <button class="pill-btn active" data-focus="">Bebas</button>
       <button class="pill-btn" data-focus="auto">Auto</button>
-      <button class="pill-btn" data-focus="ekonomi + matematika">Ekonomi+Math</button>
-      <button class="pill-btn" data-focus="pemrograman">Coding</button>
     </div>
 
     <div class="sec-label">
@@ -1655,16 +1644,7 @@ HTML_PAGE = r"""<!doctype html>
     <header>
       <div class="head-left">
         <button class="logo-toggle has-tip" id="toggleSide" data-tip="Sidebar" aria-label="Buka sidebar">
-          <svg class="icon-logo" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-            <rect x="1" y="1" width="26" height="26" rx="7" fill="var(--logo-bg)" stroke="var(--border)" stroke-width="1.2"/>
-            <path d="M14 14L8 8M14 14L20 8M14 14L8 20M14 14L20 20" stroke="var(--logo-line)" stroke-width="1.4" stroke-linecap="round"/>
-            <circle cx="8" cy="8" r="2.2" fill="var(--ok)"/>
-            <circle cx="20" cy="8" r="2.2" fill="var(--accent)"/>
-            <circle cx="8" cy="20" r="2.2" fill="var(--accent)"/>
-            <circle cx="20" cy="20" r="2.2" fill="var(--muted)"/>
-            <circle cx="14" cy="14" r="3.4" fill="var(--logo-core)"/>
-            <circle cx="14" cy="14" r="1.4" fill="var(--logo-bg)"/>
-          </svg>
+          <svg class="icon-logo" viewBox="0 0 28 28" fill="none" aria-hidden="true"><defs><filter id="sketch-hdr" x="-15%" y="-15%" width="130%" height="130%"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="3" result="noise"/><feDisplacementMap in="SourceGraphic" in2="noise" scale="0.75" xChannelSelector="R" yChannelSelector="G"/></filter></defs><g filter="url(#sketch-hdr)"><rect x="1.2" y="1.2" width="25.6" height="25.6" rx="7.2" fill="var(--logo-bg)" stroke="var(--border)" stroke-width="1.2"/><path d="M14 6.1a7.9 7.9 0 0 1 7.6 5.8" stroke="var(--accent)" stroke-width="2.1" stroke-linecap="round"/><path d="M14 21.9a7.9 7.9 0 0 1-7.6-5.8" stroke="var(--accent)" stroke-width="2.1" stroke-linecap="round"/><path d="M21.2 15.2a7.9 7.9 0 0 1-5.1 6.3" stroke="var(--accent)" stroke-width="1.3" stroke-linecap="round" stroke-dasharray="1.8 1.5" opacity=".75"/><path d="M6.8 12.8a7.9 7.9 0 0 1 5.1-6.3" stroke="var(--accent)" stroke-width="1.3" stroke-linecap="round" stroke-dasharray="1.8 1.5" opacity=".75"/><circle cx="14" cy="14" r="3.45" fill="var(--accent)"/><circle cx="14" cy="14" r="3.7" stroke="var(--accent)" stroke-width="0.6" opacity=".5"/></g></svg>
           <svg class="icon-side" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
         </button>
         <span class="head-title" id="statusLine">Siap</span>
@@ -1685,16 +1665,7 @@ HTML_PAGE = r"""<!doctype html>
       <section id="chat">
       <div class="wrap" id="msgs">
         <div class="empty" id="emptyState">
-          <svg class="empty-logo" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-            <rect x="1" y="1" width="26" height="26" rx="7" fill="var(--logo-bg)" stroke="var(--border)" stroke-width="1.2"/>
-            <path d="M14 14L8 8M14 14L20 8M14 14L8 20M14 14L20 20" stroke="var(--logo-line)" stroke-width="1.4" stroke-linecap="round"/>
-            <circle cx="8" cy="8" r="2.2" fill="var(--ok)"/>
-            <circle cx="20" cy="8" r="2.2" fill="var(--accent)"/>
-            <circle cx="8" cy="20" r="2.2" fill="var(--accent)"/>
-            <circle cx="20" cy="20" r="2.2" fill="var(--muted)"/>
-            <circle cx="14" cy="14" r="3.4" fill="var(--logo-core)"/>
-            <circle cx="14" cy="14" r="1.4" fill="var(--logo-bg)"/>
-          </svg>
+          <svg class="empty-logo" viewBox="0 0 28 28" fill="none" aria-hidden="true"><defs><filter id="sketch-emp" x="-15%" y="-15%" width="130%" height="130%"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="3" result="noise"/><feDisplacementMap in="SourceGraphic" in2="noise" scale="0.75" xChannelSelector="R" yChannelSelector="G"/></filter></defs><g filter="url(#sketch-emp)"><rect x="1.2" y="1.2" width="25.6" height="25.6" rx="7.2" fill="var(--logo-bg)" stroke="var(--border)" stroke-width="1.2"/><path d="M14 6.1a7.9 7.9 0 0 1 7.6 5.8" stroke="var(--accent)" stroke-width="2.1" stroke-linecap="round"/><path d="M14 21.9a7.9 7.9 0 0 1-7.6-5.8" stroke="var(--accent)" stroke-width="2.1" stroke-linecap="round"/><path d="M21.2 15.2a7.9 7.9 0 0 1-5.1 6.3" stroke="var(--accent)" stroke-width="1.3" stroke-linecap="round" stroke-dasharray="1.8 1.5" opacity=".75"/><path d="M6.8 12.8a7.9 7.9 0 0 1 5.1-6.3" stroke="var(--accent)" stroke-width="1.3" stroke-linecap="round" stroke-dasharray="1.8 1.5" opacity=".75"/><circle cx="14" cy="14" r="3.45" fill="var(--accent)"/><circle cx="14" cy="14" r="3.7" stroke="var(--accent)" stroke-width="0.6" opacity=".5"/></g></svg>
           <h1>Halo, mau bahas apa?</h1>
           <p>Pilih Auto, Code, atau kunci provider di kotak bawah.</p>
         </div>
