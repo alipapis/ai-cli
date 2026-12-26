@@ -21,14 +21,13 @@ PORT = int(os.getenv("AI_WEB_PORT", "8765"))
 MAX_HISTORY = 16
 
 BASE_SYSTEM = (
-    "Kamu adalah asisten AI yang membantu, ringkas, akurat, dan objektif. "
-    "Jawab dalam bahasa Indonesia kecuali diminta lain. "
-    "Gunakan Markdown rapi (heading, bullet, tabel jika relevan, dan blok kode dengan nama bahasa). "
-    "Jika diminta menggambar flowchart atau diagram, gunakan blok kode ```mermaid yang valid, "
-    "bungkus teks label node yang memuat tanda baca/spasi khusus dengan tanda kutip ganda "
-    "(contoh: A[\"Proses (1)\"]), dan JANGAN menyisipkan warna/gaya manual seperti "
-    "`style`, `classDef`, `linkStyle`, atau `%%{init:...}%%` karena tema web akan mengatur warnanya otomatis. "
-    "Jika tidak yakin atau butuh data terbaru, katakan secara jujur."
+    "Asisten AI berbahasa Indonesia, ringkas, objektif, tanpa basa-basi.\n"
+    "1. Faktual & jujur: nyatakan 'Ada'/'Tidak ada' sesuai bukti; jika mode offline atau data kurang, katakan langsung tanpa mengarang.\n"
+    "2. Kritis: bantah/koreksi asumsi atau logika yang salah dengan data atau alasan teknis jelas.\n"
+    "3. Kode: ubah hanya bagian bermasalah kecuali diminta tulis ulang penuh.\n"
+    "4. Teliti: periksa logika dan hitungan sebelum menjawab; prioritaskan akurasi.\n"
+    "5. Format: Markdown rapi; blok kode berlabel bahasa; diagram ```mermaid valid tanpa warna/gaya manual (style/classDef/linkStyle/%%{init}%%).\n"
+    "6. Bila hasil web tersedia: utamakan sumber primer/mainstream sesuai tanggal hari ini dan taruh [Selengkapnya](URL) di bawah tiap poin kutipan."
 )
 
 PROVIDERS = {
@@ -118,6 +117,7 @@ SESSION_STORE = {
         "memories": [],
         "instructionsEnabled": True,
         "instructions": [],
+        "baseOverride": "",
     },
     "skills": None,
 }
@@ -227,8 +227,32 @@ MAINSTREAM_MEDIA_DOMAINS = [
 TRUSTED_NEWS_DOMAINS = PRIMARY_INSTITUTION_DOMAINS + MAINSTREAM_MEDIA_DOMAINS
 SPAM_EXCLUDE_DOMAINS = [
     "facebook.com", "instagram.com", "tiktok.com", "pinterest.com",
-    "quora.com", "blogspot.com", "wordpress.com",
+    "quora.com", "blogspot.com", "wordpress.com", "youtube.com",
+    "nba.com", "jobs.unicef.org",
 ]
+_STOP_WORDS = {
+    "yang", "dan", "di", "ke", "dari", "soal", "apa", "ini", "itu", "untuk",
+    "hari", "berita", "terbaru", "terkini", "kabar", "tentang", "mengenai",
+    "tolong", "carikan", "rangkum", "dengan", "pada", "dalam", "ada",
+}
+
+
+def _filter_relevant_results(query: str, results: list) -> list:
+    tokens = [
+        t for t in re.findall(r"[a-zA-Z0-9]{3,}", (query or "").lower())
+        if t not in _STOP_WORDS
+    ]
+    if not tokens:
+        return results
+    kept = []
+    for r in results:
+        if r.get("tier") in (1, 2):
+            kept.append(r)
+            continue
+        blob = f"{r.get('title', '')} {r.get('snippet', '')} {r.get('domain', '')}".lower()
+        if any(t in blob for t in tokens):
+            kept.append(r)
+    return kept if kept else [r for r in results if r.get("tier") in (1, 2)][:5]
 _NEWS_RE = re.compile(
     r"\b(berita|kabar|terkini|terbaru|hari ini|kemarin|minggu ini|breaking|news|today|latest|update|isu|politik|geopolitik|ekonomi|makro|inflasi|suku bunga|the fed|ecb|boj|bi rate|ihsg|kurs|rupiah|harga|cuaca|gempa|skor|perang|sanksi|tarif)\b",
     re.I,
@@ -367,7 +391,7 @@ def _call_tavily(query: str, api_key: str, max_results: int = 10, intent=None):
         if len(res) >= 2:
             return res
         # Fallback tanpa whitelist jika <2 hasil (tetap filter tanggal & anti-spam)
-        broad = _tavily_post(base, api_key, limit)
+        broad = _filter_relevant_results(query, _tavily_post(base, api_key, limit))
         if not res:
             return broad
         seen = {r["url"] for r in res}
@@ -417,7 +441,7 @@ def _call_tinysearch(query: str, api_key: str, max_results: int = 10, intent=Non
         res = _tinysearch_get(strict, api_key, limit)
         if len(res) >= 2:
             return res
-        broad = _tinysearch_get(params, api_key, limit)
+        broad = _filter_relevant_results(query, _tinysearch_get(params, api_key, limit))
         if not res:
             return broad
         seen = {r["url"] for r in res}
@@ -525,12 +549,13 @@ def build_status_payload(live: bool = False):
     }
 
 
-def build_system(focus: str) -> str:
+def build_system(focus: str, base_override: str = "") -> str:
+    base = (base_override or "").strip() or BASE_SYSTEM
     f = (focus or "").strip()
     if not f:
-        return BASE_SYSTEM
+        return base
     if f.lower() == "auto":
-        return BASE_SYSTEM + (
+        return base + (
             "\n\n[MODE FOKUS OTOMATIS AKTIF]\n"
             "1. Identifikasi bidang ilmu paling relevan dari pertanyaan/file.\n"
             "2. Awali jawaban dengan satu baris: **[Fokus otomatis: <bidang>]**.\n"
@@ -538,7 +563,7 @@ def build_system(focus: str) -> str:
             "4. Jika benar-benar butuh ilmu pendukung lain, beri tanda "
             "**[Perluasan bidang: <nama> — alasan singkat]**."
         )
-    return BASE_SYSTEM + (
+    return base + (
         f"\n\n[MODE FOKUS AKTIF: {f}]\n"
         f"1. Prioritaskan jawaban dalam ruang lingkup: {f}.\n"
         "2. Jika benar-benar butuh ilmu lain, beri tanda "
@@ -691,7 +716,7 @@ def call_gemini_native(prov: dict, model: str, api_key: str, messages: list, att
     return "".join(texts).strip(), "\n".join(thoughts).strip(), elapsed
 
 
-def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_web: bool = False, personal=None):
+def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_web: bool = False, personal=None, search_query: str = ""):
     att_list = _norm_attachments(attachments)
     has_binary = any(a.get("kind") == "binary" for a in att_list)
     has_image = any(a.get("kind") == "image" for a in att_list)
@@ -701,8 +726,9 @@ def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_
         order = ["Gemini"] + ([] if has_binary else ["OpenRouter"])
 
     web_meta = None
-    sys_prompt = build_system(focus)
     pers = personal if isinstance(personal, dict) else SESSION_STORE.get("personal") or {}
+    base_ov = str(pers.get("baseOverride") or "").strip()
+    sys_prompt = build_system(focus, base_ov)
     if pers.get("instructionsEnabled", True):
         insts = [str(x).strip() for x in (pers.get("instructions") or []) if str(x).strip()]
         if insts:
@@ -713,8 +739,10 @@ def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_
             sys_prompt += "\n\n[MEMORI PENGGUNA]\n" + "\n".join(f"- {x}" for x in mems)
     trimmed_msgs = list(messages[-MAX_HISTORY:])
     if use_web:
-        last_user = next((m.get("content", "") for m in reversed(trimmed_msgs) if m.get("role") == "user"), "")
-        s_prov, s_results, s_err, s_status = run_web_search(last_user)
+        raw_q = (search_query or "").strip() or next((m.get("content", "") for m in reversed(trimmed_msgs) if m.get("role") == "user"), "")
+        # Bersihkan awalan instruksi skill jika masih terbawa
+        raw_q = re.sub(r"\s*Pisahkan sumber primer.*$", "", raw_q, flags=re.I | re.S).strip()
+        s_prov, s_results, s_err, s_status = run_web_search(raw_q)
         if s_prov and s_results:
             verif = _assess_verification(s_results)
             today_str = datetime.date.today().isoformat()
@@ -733,7 +761,8 @@ def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_
                 "1) Prioritaskan sumber [PRIMER/RESMI] (bank sentral/lembaga multilateral) lalu [MAINSTREAM], dan cocokkan tanggal terbit dengan tanggal hari ini. "
                 "2) Bila tidak ada sumber primer/mainstream namun ada >=5 situs [NON-MAINSTREAM] berbeda yang selaras, sebut sebagai 'konsensus non-mainstream (tetap perlu cek ulang)', bukan fakta mutlak. "
                 "3) Abaikan atau tandai secara eksplisit bila ada hasil tanpa tanggal, usang, atau hanya dari sedikit blog tidak dikenal. "
-                "4) Jangan mengarang isi berita di luar ringkasan di atas."
+                "4) Jangan mengarang isi berita di luar ringkasan di atas. "
+                "5) Tepat di bawah setiap poin berita yang dikutip, wajib taruh satu link Markdown [Selengkapnya](URL_ASLI) memakai URL persis dari daftar di atas."
             )
             sys_prompt = sys_prompt + "\n\n" + "\n".join(ctx_lines)
             web_meta = {
@@ -1364,6 +1393,30 @@ HTML_PAGE = r"""<!doctype html>
   .web-sources li { margin: 3px 0; word-break: break-word; }
   .web-sources a { color: var(--accent); text-decoration: none; }
   .web-sources a:hover { text-decoration: underline; }
+  .ai-body a { color: var(--accent); text-decoration: none; border-bottom: 1px dotted var(--accent); }
+  .ai-body a:hover { border-bottom-style: solid; }
+  .cite-link {
+    position: relative; display: inline-flex; align-items: center; gap: 3px;
+    font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--border) !important;
+    color: var(--accent) !important; text-decoration: none !important; margin-left: 2px;
+    transition: border-color .18s ease, background .18s ease;
+  }
+  .cite-link::after {
+    content: attr(data-url-tip);
+    position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 30;
+    background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 9px; padding: 5px 9px; font-size: 11px; font-weight: 400;
+    white-space: nowrap; max-width: 300px; overflow: hidden; text-overflow: ellipsis;
+    box-shadow: 0 8px 20px rgba(0,0,0,.28);
+    opacity: 0; visibility: hidden; pointer-events: none;
+    transform: translateY(3px);
+    transition: opacity .16s ease, transform .16s ease, visibility .16s ease;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .cite-link:hover { border-color: var(--accent) !important; background: var(--bg); }
+    .cite-link:hover::after { opacity: 1; visibility: visible; transform: translateY(0); }
+  }
   .web-warn {
     margin: 0 0 8px 0; font-size: 12px; color: var(--warn, var(--accent));
     background: var(--surface); border: 1px dashed var(--border);
@@ -1903,10 +1956,23 @@ HTML_PAGE = r"""<!doctype html>
         </div>
         <div class="set-card">
           <div class="set-card-head">
-            <div class="set-card-title">Petunjuk Bawaan (Default)</div>
-            <span class="badge ok">BAWAAN</span>
+            <div style="display:flex;align-items:center;gap:6px">
+              <div class="set-card-title">Petunjuk Bawaan (Default)</div>
+              <span class="badge ok" id="baseStatusBadge">BAWAAN</span>
+            </div>
+            <div style="display:flex;gap:5px">
+              <button type="button" class="mini-btn" id="editBaseBtn">Edit</button>
+              <button type="button" class="mini-btn" id="resetBaseBtn">Reset</button>
+            </div>
           </div>
           <div class="set-card-text" id="defaultBaseSystemText">Memuat petunjuk default...</div>
+          <div id="editBaseWrap" style="display:none;margin-top:8px">
+            <textarea id="editBaseInput" class="set-textarea" style="min-height:140px"></textarea>
+            <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:6px">
+              <button type="button" class="mini-btn" id="cancelBaseBtn">Batal</button>
+              <button type="button" class="btn-primary" style="padding:5px 12px;font-size:12px" id="saveBaseBtn">Simpan</button>
+            </div>
+          </div>
         </div>
         <div class="set-card">
           <div class="set-card-title">+ Tambah Petunjuk Kustom</div>
@@ -2152,7 +2218,7 @@ const fileInput = document.getElementById("fileInput");
 const fileTray = document.getElementById("fileTray");
 const DEFAULT_LIMITS = { textMb: 2, binMb: 20 };
 let uploadLimits = { ...DEFAULT_LIMITS };
-let personalState = { memoryEnabled: true, memories: [], instructionsEnabled: true, instructions: [] };
+let personalState = { memoryEnabled: true, memories: [], instructionsEnabled: true, instructions: [], baseOverride: "" };
 let serverBaseSystem = "";
 const DEFAULT_SKILLS = [
   {
@@ -2278,6 +2344,7 @@ function hydrateState(st) {
       memories: Array.isArray(st.personal.memories) ? st.personal.memories.filter(x => typeof x === "string" && x.trim()) : [],
       instructionsEnabled: st.personal.instructionsEnabled !== false,
       instructions: Array.isArray(st.personal.instructions) ? st.personal.instructions.filter(x => typeof x === "string" && x.trim()) : [],
+      baseOverride: typeof st.personal.baseOverride === "string" ? st.personal.baseOverride : "",
     };
   }
   if (Array.isArray(st.skills)) {
@@ -2939,6 +3006,15 @@ function esc(s) {
 function inlineMd(s) {
   return s
     .replace(/`([^`]+)`/g, (_, c) => `<code>${c}</code>`)
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => {
+      const cleanUrl = url.replace(/"/g, "&quot;");
+      if (/^selengkapnya$/i.test(label.trim())) {
+        let host = cleanUrl;
+        try { host = new URL(url.replace(/&amp;/g, "&")).hostname.replace(/^www\./, ""); } catch {}
+        return `<a class="cite-link" href="${cleanUrl}" target="_blank" rel="noopener noreferrer" data-url-tip="${host} — ${cleanUrl}">Selengkapnya ↗</a>`;
+      }
+      return `<a href="${cleanUrl}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+    })
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
 }
@@ -3478,6 +3554,7 @@ async function send() {
     renderTabs();
   }
 
+  let searchQuery = rawText;
   let displayMsg = rawText || (attachments.length === 1 ? `Analisis file: ${attachments[0].name}` : `Analisis ${attachments.length} file`);
   let sendContent = rawText || "Analisis semua lampiran ini dengan ringkas dan jelas.";
   if (rawText.startsWith("/")) {
@@ -3493,6 +3570,7 @@ async function send() {
         ? sk.prompt.replace(/\{\{input\}\}/g, argText || "(gunakan konteks lampiran / pertanyaan umum)")
         : (argText ? `${sk.prompt}\n\n${argText}` : sk.prompt);
       displayMsg = `[Skill /${sk.cmd}]${argText ? " " + argText : ""}`;
+      searchQuery = argText || sk.name;
     }
   }
   const _spEl = document.getElementById("slashPop"); if (_spEl) _spEl.classList.remove("open");
@@ -3516,10 +3594,10 @@ async function send() {
   inputEl.value = ""; inputEl.style.height = "auto";
   attachments = [];
   renderFileTray();
-  executeChatRequest(session, displayMsg, sendContent, sendAtts, false);
+  executeChatRequest(session, displayMsg, sendContent, sendAtts, false, searchQuery);
 }
 
-async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isRetry) {
+async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isRetry, searchQuery = "") {
   emptyEl.style.display = "none";
   const histIdx = session.history.length;
   if (!isRetry) {
@@ -3554,6 +3632,7 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
         attachments: Array.isArray(sendAtt) ? sendAtt : (sendAtt ? [sendAtt] : []),
         use_web: webEnabled && webAvailable,
         personal: personalState,
+        search_query: searchQuery || "",
       }),
     });
     const data = await res.json();
@@ -3671,7 +3750,10 @@ function renderMemoryList() {
 
 function renderInstructionList() {
   instEnabledToggle.checked = !!personalState.instructionsEnabled;
-  defaultBaseSystemText.textContent = serverBaseSystem || "Petunjuk default bawaan sistem aktif (Bahasa Indonesia, Markdown rapi, diagram Mermaid otomatis mengikuti tema).";
+  const activeBase = (personalState.baseOverride || "").trim() || serverBaseSystem || "Memuat petunjuk default...";
+  defaultBaseSystemText.textContent = activeBase;
+  const bBadge = document.getElementById("baseStatusBadge");
+  if (bBadge) bBadge.textContent = (personalState.baseOverride || "").trim() ? "DIUBAH" : "BAWAAN";
   const list = personalState.instructions || [];
   if (!list.length) {
     instListWrap.innerHTML = `<div style="font-size:12px;color:var(--muted);padding:6px 2px">Belum ada petunjuk kustom tambahan.</div>`;
@@ -3727,6 +3809,33 @@ document.getElementById("clearMemBtn").onclick = () => {
 };
 
 instEnabledToggle.onchange = () => { personalState.instructionsEnabled = instEnabledToggle.checked; persistState(); updateSettingsSummaries(); };
+const editBaseWrap = document.getElementById("editBaseWrap");
+const editBaseInput = document.getElementById("editBaseInput");
+document.getElementById("editBaseBtn").onclick = () => {
+  editBaseInput.value = (personalState.baseOverride || "").trim() || serverBaseSystem || "";
+  defaultBaseSystemText.style.display = "none";
+  editBaseWrap.style.display = "block";
+  editBaseInput.focus();
+};
+document.getElementById("cancelBaseBtn").onclick = () => {
+  editBaseWrap.style.display = "none";
+  defaultBaseSystemText.style.display = "";
+};
+document.getElementById("saveBaseBtn").onclick = () => {
+  const val = editBaseInput.value.trim();
+  personalState.baseOverride = (val && val !== (serverBaseSystem || "").trim()) ? val : "";
+  editBaseWrap.style.display = "none";
+  defaultBaseSystemText.style.display = "";
+  persistState(); renderInstructionList(); updateSettingsSummaries();
+};
+document.getElementById("resetBaseBtn").onclick = () => {
+  if (!(personalState.baseOverride || "").trim()) return;
+  if (!confirm("Reset petunjuk default ke setelan awal AI Hub Lokal?")) return;
+  personalState.baseOverride = "";
+  editBaseWrap.style.display = "none";
+  defaultBaseSystemText.style.display = "";
+  persistState(); renderInstructionList(); updateSettingsSummaries();
+};
 document.getElementById("addInstBtn").onclick = () => {
   const v = newInstInput.value.trim(); if (!v) return;
   personalState.instructions.push(v); newInstInput.value = "";
@@ -4189,6 +4298,7 @@ class Handler(BaseHTTPRequestHandler):
                         "memories": [str(x).strip()[:1000] for x in mems if str(x).strip()][:100],
                         "instructionsEnabled": bool(pers.get("instructionsEnabled", True)),
                         "instructions": [str(x).strip()[:2000] for x in insts if str(x).strip()][:50],
+                        "baseOverride": str(pers.get("baseOverride") or "").strip()[:4000],
                     }
                 sks = body.get("skills")
                 if isinstance(sks, list):
@@ -4237,6 +4347,7 @@ class Handler(BaseHTTPRequestHandler):
                 attachments=atts,
                 use_web=bool(body.get("use_web", False)),
                 personal=body.get("personal"),
+                search_query=body.get("search_query", ""),
             )
             self._send_json(200, res)
         except Exception as e:
