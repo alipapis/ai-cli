@@ -112,6 +112,7 @@ SESSION_STORE = {
     "activeId": None,
     "sessionSeq": 1,
     "theme": "dark",
+    "uploadLimits": {"textMb": 2.0, "binMb": 20.0},
 }
 
 
@@ -1042,6 +1043,26 @@ HTML_PAGE = r"""<!doctype html>
     opacity: .65;
   }
   .tab-close:hover { opacity: 1; color: var(--err); background: var(--err-soft); }
+  .side-settings-btn {
+    display: inline-flex; align-items: center; gap: 7px; width: 100%;
+    background: transparent; color: var(--muted); border: 1px solid transparent;
+    border-radius: 10px; padding: 7px 9px; margin-bottom: 8px;
+    font: inherit; font-size: 12.5px; cursor: pointer; text-align: left;
+    transition: background .2s cubic-bezier(.22,1,.36,1), color .2s cubic-bezier(.22,1,.36,1), border-color .2s cubic-bezier(.22,1,.36,1);
+  }
+  .side-settings-btn svg { width: 15px; height: 15px; flex-shrink: 0; }
+  @media (hover: hover) and (pointer: fine) {
+    .side-settings-btn:hover { background: var(--surface); color: var(--text); border-color: var(--border); }
+  }
+  .setting-row { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
+  .setting-row label { font-size: 13px; color: var(--text); font-weight: 500; }
+  .setting-row .setting-sub { font-size: 11.5px; color: var(--muted); }
+  .setting-num {
+    width: 140px; background: var(--surface); color: var(--text);
+    border: 1px solid var(--border); border-radius: 10px; padding: 7px 10px;
+    font: inherit; font-size: 13.5px; outline: none;
+  }
+  .setting-num:focus { border-color: var(--accent); }
   .side-foot {
     margin-top: 10px; font-size: 11.5px; color: var(--muted);
     padding: 10px 8px 2px; border-top: 1px solid var(--border);
@@ -1514,7 +1535,13 @@ HTML_PAGE = r"""<!doctype html>
       <div class="tab-empty">Tab muncul otomatis saat chat dimulai.</div>
     </div>
 
-    <div class="side-foot">Berjalan lokal (127.0.0.1). Semua tab &amp; riwayat hanya di RAM, aman untuk microSD.</div>
+    <div class="side-foot">
+      <button type="button" class="side-settings-btn" id="openSettingsBtn" title="Pengaturan batas upload">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>Pengaturan</span>
+      </button>
+      Berjalan lokal (127.0.0.1). Semua tab &amp; riwayat hanya di RAM, aman untuk microSD.
+    </div>
   </aside>
 
   <main>
@@ -1606,6 +1633,35 @@ HTML_PAGE = r"""<!doctype html>
       </div>
     </footer>
   </main>
+
+  <div class="modal-backdrop" id="settingsModal" aria-hidden="true">
+    <div class="modal" style="width:min(460px,100%)" role="dialog" aria-labelledby="settingsModalTitle">
+      <div class="modal-head">
+        <h2 id="settingsModalTitle">Pengaturan Upload</h2>
+        <button class="mini-btn" id="closeSettingsBtn">Tutup</button>
+      </div>
+      <div class="setting-row">
+        <label for="limitTextMb">Batas total file teks / kode (MB)</label>
+        <input id="limitTextMb" class="setting-num" type="number" min="0.5" max="50" step="0.5" value="2">
+        <span class="setting-sub">Default: 2 MB (rentang 0.5 – 50 MB)</span>
+      </div>
+      <div class="setting-row">
+        <label for="limitBinMb">Batas total lampiran gambar / PDF (MB)</label>
+        <input id="limitBinMb" class="setting-num" type="number" min="1" max="100" step="1" value="20">
+        <span class="setting-sub">Default: 20 MB (rentang 1 – 100 MB)</span>
+      </div>
+      <p class="modal-note" style="margin-top:4px">
+        Nilai default aman untuk RAM Chromebook/HP dan kuota API gratis. Menaikkan batas terlalu tinggi berisiko membuat request ditolak provider (<code>HTTP 413</code>) atau membebani RAM perangkat.
+      </p>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px;flex-wrap:wrap">
+        <button type="button" class="mini-btn" id="resetSettingsBtn">Reset default</button>
+        <div style="display:flex;gap:8px">
+          <button type="button" class="mini-btn" id="cancelSettingsBtn">Batal</button>
+          <button type="button" class="btn-primary" style="padding:6px 14px;font-size:12.5px" id="saveSettingsBtn">Simpan</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <div class="modal-backdrop" id="statusModal" aria-hidden="true">
     <div class="modal" role="dialog" aria-labelledby="statusModalTitle">
@@ -1766,8 +1822,10 @@ const tabCountEl = document.getElementById("tabCount");
 const sidebar = document.getElementById("sidebar");
 const fileInput = document.getElementById("fileInput");
 const fileTray = document.getElementById("fileTray");
-const MAX_TEXT_TOTAL = 2 * 1024 * 1024;
-const MAX_BIN_TOTAL = 20 * 1024 * 1024;
+const DEFAULT_LIMITS = { textMb: 2, binMb: 20 };
+let uploadLimits = { ...DEFAULT_LIMITS };
+function getMaxTextBytes() { return Math.round((uploadLimits.textMb || 2) * 1024 * 1024); }
+function getMaxBinBytes() { return Math.round((uploadLimits.binMb || 20) * 1024 * 1024); }
 const themeToggle = document.getElementById("themeToggle");
 
 const stopModal = document.getElementById("stopModal");
@@ -1836,7 +1894,7 @@ function serializeState() {
       return it;
     }),
   }));
-  return { sessions: cleanSessions, activeId, sessionSeq, theme: currentTheme };
+  return { sessions: cleanSessions, activeId, sessionSeq, theme: currentTheme, uploadLimits };
 }
 
 let _saveTimer = null;
@@ -1858,6 +1916,12 @@ function persistState() {
 
 function hydrateState(st) {
   if (!st || typeof st !== "object") return;
+  if (st.uploadLimits && typeof st.uploadLimits === "object") {
+    const tMb = Number(st.uploadLimits.textMb);
+    const bMb = Number(st.uploadLimits.binMb);
+    if (Number.isFinite(tMb) && tMb >= 0.5 && tMb <= 50) uploadLimits.textMb = tMb;
+    if (Number.isFinite(bMb) && bMb >= 1 && bMb <= 100) uploadLimits.binMb = bMb;
+  }
   if (st.theme === "light" || st.theme === "dark") {
     currentTheme = st.theme;
     rootEl.setAttribute("data-theme", currentTheme);
@@ -1958,11 +2022,11 @@ async function fetchCloudFile() {
     const curBin = attachments.filter(x => x.kind !== "text").reduce((s, x) => s + getAttSize(x), 0);
     const curTxt = attachments.filter(x => x.kind === "text").reduce((s, x) => s + getAttSize(x), 0);
     const dSz = getAttSize(d);
-    if (d.kind === "text" && curTxt + dSz > MAX_TEXT_TOTAL) {
-      throw new Error("Total ukuran file teks melebihi batas aman 2 MB.");
+    if (d.kind === "text" && curTxt + dSz > getMaxTextBytes()) {
+      throw new Error(`Total ukuran file teks melebihi batas ${uploadLimits.textMb} MB (atur di Pengaturan).`);
     }
-    if (d.kind !== "text" && curBin + dSz > MAX_BIN_TOTAL) {
-      throw new Error("Total ukuran lampiran gambar/PDF melebihi batas aman 20 MB.");
+    if (d.kind !== "text" && curBin + dSz > getMaxBinBytes()) {
+      throw new Error(`Total ukuran lampiran gambar/PDF melebihi batas ${uploadLimits.binMb} MB (atur di Pengaturan).`);
     }
     d.fromCloud = true; d.size = dSz;
     attachments.push(d);
@@ -2478,12 +2542,12 @@ fileInput.onchange = async () => {
   for (const f of files) {
     const isText = /^text\//.test(f.type) || /\.(py|js|ts|sh|md|txt|json|csv|html|css|pine|yaml|yml|sql|xml|log|ini|conf)$/i.test(f.name);
     if (isText) {
-      if (curTxt + f.size > MAX_TEXT_TOTAL) { skipped.push(`${f.name} (total teks > 2 MB)`); continue; }
+      if (curTxt + f.size > getMaxTextBytes()) { skipped.push(`${f.name} (total teks > ${uploadLimits.textMb} MB)`); continue; }
       const text = await f.text();
       attachments.push({ kind: "text", name: f.name, text, size: f.size });
       curTxt += f.size;
     } else {
-      if (curBin + f.size > MAX_BIN_TOTAL) { skipped.push(`${f.name} (total lampiran > 20 MB)`); continue; }
+      if (curBin + f.size > getMaxBinBytes()) { skipped.push(`${f.name} (total lampiran > ${uploadLimits.binMb} MB)`); continue; }
       const dataUrl = await new Promise((res, rej) => {
         const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f);
       });
@@ -3128,6 +3192,49 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
   }
 }
 
+const settingsModal = document.getElementById("settingsModal");
+const limitTextMbEl = document.getElementById("limitTextMb");
+const limitBinMbEl = document.getElementById("limitBinMb");
+function openSettingsModal() {
+  limitTextMbEl.value = uploadLimits.textMb;
+  limitBinMbEl.value = uploadLimits.binMb;
+  settingsModal.classList.add("open");
+  settingsModal.setAttribute("aria-hidden", "false");
+}
+function closeSettingsModal() {
+  settingsModal.classList.remove("open");
+  settingsModal.setAttribute("aria-hidden", "true");
+}
+document.getElementById("openSettingsBtn").onclick = () => {
+  if (window.innerWidth <= 720) {
+    document.body.classList.remove("side-open");
+    const side = document.querySelector("aside"); if (side) side.classList.add("collapsed");
+  }
+  openSettingsModal();
+};
+document.getElementById("closeSettingsBtn").onclick = closeSettingsModal;
+document.getElementById("cancelSettingsBtn").onclick = closeSettingsModal;
+document.getElementById("resetSettingsBtn").onclick = () => {
+  limitTextMbEl.value = DEFAULT_LIMITS.textMb;
+  limitBinMbEl.value = DEFAULT_LIMITS.binMb;
+};
+document.getElementById("saveSettingsBtn").onclick = () => {
+  let tMb = parseFloat(limitTextMbEl.value);
+  let bMb = parseFloat(limitBinMbEl.value);
+  if (!Number.isFinite(tMb)) tMb = DEFAULT_LIMITS.textMb;
+  if (!Number.isFinite(bMb)) bMb = DEFAULT_LIMITS.binMb;
+  uploadLimits.textMb = Math.max(0.5, Math.min(50, Math.round(tMb * 2) / 2));
+  uploadLimits.binMb = Math.max(1, Math.min(100, Math.round(bMb)));
+  persistState();
+  closeSettingsModal();
+  statusLine.textContent = `Batas upload: ${uploadLimits.textMb} MB teks / ${uploadLimits.binMb} MB lampiran`;
+  setTimeout(() => { if (!isSending) { const s = getActiveSession(); statusLine.textContent = s ? s.title : "Siap"; } }, 2200);
+};
+settingsModal.onclick = (e) => { if (e.target === settingsModal) closeSettingsModal(); };
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && settingsModal.classList.contains("open")) closeSettingsModal();
+});
+
 initApp();
 </script>
 </body>
@@ -3175,6 +3282,14 @@ class Handler(BaseHTTPRequestHandler):
                     SESSION_STORE["sessionSeq"] = int(body["sessionSeq"])
                 if body.get("theme") in ("dark", "light"):
                     SESSION_STORE["theme"] = body["theme"]
+                ul = body.get("uploadLimits")
+                if isinstance(ul, dict):
+                    try:
+                        t_mb = max(0.5, min(50.0, float(ul.get("textMb", 2.0))))
+                        b_mb = max(1.0, min(100.0, float(ul.get("binMb", 20.0))))
+                        SESSION_STORE["uploadLimits"] = {"textMb": t_mb, "binMb": b_mb}
+                    except Exception:
+                        pass
                 self._send_json(200, {"ok": True})
             except Exception as e:
                 self._send_json(400, {"error": str(e)})
