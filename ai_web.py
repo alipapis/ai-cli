@@ -27,7 +27,15 @@ BASE_SYSTEM = (
     "3. Kode: ubah hanya bagian bermasalah kecuali diminta tulis ulang penuh.\n"
     "4. Teliti: periksa logika dan hitungan sebelum menjawab; prioritaskan akurasi.\n"
     "5. Format: Markdown rapi; blok kode berlabel bahasa; diagram ```mermaid valid tanpa warna/gaya manual (style/classDef/linkStyle/%%{init}%%).\n"
-    "6. Bila hasil web tersedia: utamakan sumber primer/mainstream sesuai tanggal hari ini dan taruh [Selengkapnya](URL) di bawah tiap poin kutipan."
+    "6. Bila hasil web tersedia: utamakan sumber primer/mainstream sesuai tanggal hari ini dan taruh [Selengkapnya](URL) di bawah tiap poin kutipan.\n"
+    "7. Ekspor file (jangan pernah menolak karena tidak bisa membuat biner langsung): "
+    "bila pengguna meminta file PDF/laporan berdesain/poster/dokumen berwarna, buat 1 blok ```html utuh lengkap dengan CSS (@page A4 & @media print, warna/layout sesuai permintaan) agar bisa langsung di-Preview & Cetak/PDF; "
+    "untuk Word (.doc)/Web (.html) buat blok ```html rapi; "
+    "untuk Tabel/Spreadsheet (.csv) buat tabel Markdown bersih atau blok ```csv; "
+    "untuk Catatan (.md) gunakan Markdown rapi; "
+    "untuk Teks polos (.txt) gunakan blok ```text; "
+    "untuk Diagram (.svg/.mmd) gunakan blok ```mermaid; "
+    "untuk kode sumber (.py/.js/.sh/.json/.pine/dll.) gunakan blok kode berlabel bahasa."
 )
 
 PROVIDERS = {
