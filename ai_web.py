@@ -559,19 +559,26 @@ def split_think_tag(text: str):
     return clean, think
 
 
-def call_openai_compat(prov: dict, model: str, api_key: str, messages: list, attachment):
+def _norm_attachments(attachments=None, attachment=None):
+    if isinstance(attachments, list):
+        return [a for a in attachments if isinstance(a, dict)]
+    if isinstance(attachment, dict):
+        return [attachment]
+    return []
+
+
+def call_openai_compat(prov: dict, model: str, api_key: str, messages: list, attachments):
+    att_list = _norm_attachments(attachments)
+    img_atts = [a for a in att_list if a.get("kind") == "image"]
     payload_msgs = []
     for i, msg in enumerate(messages):
         is_last_user = (i == len(messages) - 1 and msg["role"] == "user")
-        if is_last_user and attachment and attachment.get("kind") == "image":
-            url = f"data:{attachment['mime']};base64,{attachment['data']}"
-            payload_msgs.append({
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": msg["content"]},
-                    {"type": "image_url", "image_url": {"url": url}},
-                ],
-            })
+        if is_last_user and img_atts:
+            parts = [{"type": "text", "text": msg["content"]}]
+            for att in img_atts:
+                url = f"data:{att['mime']};base64,{att['data']}"
+                parts.append({"type": "image_url", "image_url": {"url": url}})
+            payload_msgs.append({"role": "user", "content": parts})
         else:
             payload_msgs.append({"role": msg["role"], "content": msg["content"]})
 
@@ -612,7 +619,9 @@ def call_openai_compat(prov: dict, model: str, api_key: str, messages: list, att
     return content, reasoning, elapsed
 
 
-def call_gemini_native(prov: dict, model: str, api_key: str, messages: list, attachment):
+def call_gemini_native(prov: dict, model: str, api_key: str, messages: list, attachments):
+    att_list = _norm_attachments(attachments)
+    bin_atts = [a for a in att_list if a.get("kind") in ("image", "binary")]
     sys_parts = []
     contents = []
     for i, msg in enumerate(messages):
@@ -622,13 +631,14 @@ def call_gemini_native(prov: dict, model: str, api_key: str, messages: list, att
         role = "model" if msg["role"] == "assistant" else "user"
         parts = [{"text": msg["content"]}]
         is_last_user = (i == len(messages) - 1 and msg["role"] == "user")
-        if is_last_user and attachment and attachment.get("kind") in ("image", "binary"):
-            parts.append({
-                "inline_data": {
-                    "mime_type": attachment["mime"],
-                    "data": attachment["data"],
-                }
-            })
+        if is_last_user and bin_atts:
+            for att in bin_atts:
+                parts.append({
+                    "inline_data": {
+                        "mime_type": att["mime"],
+                        "data": att["data"],
+                    }
+                })
         contents.append({"role": role, "parts": parts})
 
     payload = {
@@ -672,11 +682,14 @@ def call_gemini_native(prov: dict, model: str, api_key: str, messages: list, att
     return "".join(texts).strip(), "\n".join(thoughts).strip(), elapsed
 
 
-def dispatch_chat(route: str, messages: list, focus: str, attachment, use_web: bool = False):
+def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_web: bool = False):
+    att_list = _norm_attachments(attachments)
+    has_binary = any(a.get("kind") == "binary" for a in att_list)
+    has_image = any(a.get("kind") == "image" for a in att_list)
     mode = "code" if route == "code" else "chat"
     order = ordered_providers(route)
-    if attachment and attachment.get("kind") in ("image", "binary") and route not in PROVIDERS:
-        order = ["Gemini"] + (["OpenRouter"] if attachment["kind"] == "image" else [])
+    if (has_binary or has_image) and route not in PROVIDERS:
+        order = ["Gemini"] + ([] if has_binary else ["OpenRouter"])
 
     web_meta = None
     sys_prompt = build_system(focus)
@@ -733,10 +746,10 @@ def dispatch_chat(route: str, messages: list, focus: str, attachment, use_web: b
         if not api_key:
             errors.append(f"{name}: key belum diset")
             continue
-        if attachment and attachment.get("kind") == "binary" and name != "Gemini":
+        if has_binary and name != "Gemini":
             errors.append(f"{name}: tidak dukung lampiran PDF/biner")
             continue
-        if attachment and attachment.get("kind") == "image" and name in ("Groq", "Zai"):
+        if has_image and name in ("Groq", "Zai"):
             errors.append(f"{name}: model teks tidak dukung gambar")
             continue
         models = prov["code_models"] if mode == "code" else prov["chat_models"]
@@ -744,11 +757,11 @@ def dispatch_chat(route: str, messages: list, focus: str, attachment, use_web: b
             try:
                 if prov["native_gemini"]:
                     reply, reasoning, elapsed = call_gemini_native(
-                        prov, model, api_key, full_msgs, attachment
+                        prov, model, api_key, full_msgs, att_list
                     )
                 else:
                     reply, reasoning, elapsed = call_openai_compat(
-                        prov, model, api_key, full_msgs, attachment
+                        prov, model, api_key, full_msgs, att_list
                     )
                 record_latency(name, elapsed)
                 return {
@@ -1143,7 +1156,15 @@ HTML_PAGE = r"""<!doctype html>
     background: var(--surface); border: 1px solid var(--border); border-radius: 999px;
     padding: 4px 12px; font-size: 12px; color: var(--accent);
   }
-  .file-chip button { background: none; border: none; color: var(--muted); cursor: pointer; font-size: 14px; }
+  .file-chip button { background: none; border: none; color: var(--muted); cursor: pointer; font-size: 14px; padding: 0 2px; line-height: 1; }
+  .file-chip button:hover { color: var(--text); }
+  .file-tray { display: none; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+  .file-tray .file-chip { margin-bottom: 0; max-width: 100%; }
+  .file-tray .file-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+  .file-size-meta { font-size: 11px; color: var(--muted); margin-left: 4px; }
+  .math-display { display: block; overflow-x: auto; padding: 6px 0; text-align: center; }
+  .katex { font-size: 1.03em; color: inherit; }
+  .katex-display { margin: 8px 0; overflow-x: auto; overflow-y: hidden; }
   .composer {
     display: flex; align-items: flex-end; gap: 8px; background: var(--surface);
     border: 1px solid var(--border); border-radius: 28px; padding: 8px 12px;
@@ -1549,12 +1570,9 @@ HTML_PAGE = r"""<!doctype html>
 
     <footer>
       <div class="composer-wrap">
-        <div id="fileChip" class="file-chip" style="display:none">
-          <span id="fileName"></span>
-          <button id="clearFile" title="Hapus file">×</button>
-        </div>
+        <div id="fileTray" class="file-tray"></div>
         <div class="composer">
-          <input type="file" id="fileInput" hidden>
+          <input type="file" id="fileInput" multiple hidden>
           <div class="attach-wrap" id="attachWrap">
             <button class="icon-btn attach-btn" id="attachBtn" title="Tambahkan file" aria-expanded="false">＋</button>
             <div class="attach-menu" id="attachMenu" role="menu">
@@ -1747,8 +1765,9 @@ const tabListEl = document.getElementById("tabList");
 const tabCountEl = document.getElementById("tabCount");
 const sidebar = document.getElementById("sidebar");
 const fileInput = document.getElementById("fileInput");
-const fileChip = document.getElementById("fileChip");
-const fileNameEl = document.getElementById("fileName");
+const fileTray = document.getElementById("fileTray");
+const MAX_TEXT_TOTAL = 2 * 1024 * 1024;
+const MAX_BIN_TOTAL = 20 * 1024 * 1024;
 const themeToggle = document.getElementById("themeToggle");
 
 const stopModal = document.getElementById("stopModal");
@@ -1771,7 +1790,7 @@ const ICON_CODE_FILE = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColo
 let sessions = [];
 let activeId = null;
 let sessionSeq = 1;
-let attachment = null;
+let attachments = [];
 let codeStore = [];
 let aiStore = [];
 let currentTheme = "dark"; // Default: Mode Gelap Hangat
@@ -1936,9 +1955,18 @@ async function fetchCloudFile() {
     });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || "Gagal mengambil file dari URL.");
-    attachment = d;
-    fileNameEl.textContent = `${d.kind === "image" ? "🖼" : "☁"} ${d.name}`;
-    fileChip.style.display = "inline-flex";
+    const curBin = attachments.filter(x => x.kind !== "text").reduce((s, x) => s + getAttSize(x), 0);
+    const curTxt = attachments.filter(x => x.kind === "text").reduce((s, x) => s + getAttSize(x), 0);
+    const dSz = getAttSize(d);
+    if (d.kind === "text" && curTxt + dSz > MAX_TEXT_TOTAL) {
+      throw new Error("Total ukuran file teks melebihi batas aman 2 MB.");
+    }
+    if (d.kind !== "text" && curBin + dSz > MAX_BIN_TOTAL) {
+      throw new Error("Total ukuran lampiran gambar/PDF melebihi batas aman 20 MB.");
+    }
+    d.fromCloud = true; d.size = dSz;
+    attachments.push(d);
+    renderFileTray();
     cloudUrlInput.value = "";
     closeCloudModal();
   } catch (err) {
@@ -1948,8 +1976,40 @@ async function fetchCloudFile() {
     cloudFetchBtn.textContent = "Ambil File";
   }
 }
-document.getElementById("clearFile").onclick = () => {
-  attachment = null; fileInput.value = ""; fileChip.style.display = "none";
+function formatBytes(b) {
+  if (!b || b < 1024) return `${b || 0} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+}
+function getAttSize(a) {
+  if (a.size) return a.size;
+  if (a.kind === "text") return (a.text || "").length;
+  if (a.data) return Math.floor(a.data.length * 0.75);
+  return 0;
+}
+function renderFileTray() {
+  if (!attachments.length) {
+    fileTray.style.display = "none";
+    fileTray.innerHTML = "";
+    fileInput.value = "";
+    return;
+  }
+  let total = 0;
+  fileTray.innerHTML = attachments.map((a, idx) => {
+    const sz = getAttSize(a); total += sz;
+    const ico = a.kind === "image" ? "🖼" : (a.kind === "text" ? "📄" : (a.fromCloud ? "☁" : "📎"));
+    return `<div class="file-chip"><span title="${esc(a.name)}">${ico} ${esc(a.name)}</span><span style="color:var(--muted);font-size:10.5px">${formatBytes(sz)}</span><button type="button" title="Hapus file" onclick="removeAtt(${idx})">×</button></div>`;
+  }).join("") + `<span class="file-size-meta">${attachments.length} file · ${formatBytes(total)}</span>` +
+  (attachments.length > 1 ? `<button type="button" class="mini-btn" style="padding:2px 8px;font-size:11px" onclick="clearAllAtts()">Hapus semua</button>` : "");
+  fileTray.style.display = "flex";
+}
+window.removeAtt = (idx) => {
+  attachments.splice(idx, 1);
+  renderFileTray();
+};
+window.clearAllAtts = () => {
+  attachments = [];
+  renderFileTray();
 };
 
 function setSendBtnState(loading) {
@@ -1973,7 +2033,7 @@ function applyTheme(theme) {
   persistState();
   if (window.mermaid) {
     window.mermaid.initialize(getMermaidConfig());
-    renderMermaidIn(msgsEl);
+    renderMermaidIn(msgsEl); renderMathIn(msgsEl);
   }
 }
 themeToggle.onclick = () => applyTheme(currentTheme === "dark" ? "light" : "dark");
@@ -2322,7 +2382,7 @@ function renderActiveSession() {
       msgsEl.appendChild(aDiv);
     }
   });
-  renderMermaidIn(msgsEl);
+  renderMermaidIn(msgsEl); renderMathIn(msgsEl);
   chatEl.scrollTop = chatEl.scrollHeight;
   setTimeout(updateJumpButtons, 80);
 }
@@ -2409,26 +2469,34 @@ routeSel.onchange = () => {
   if (s) { s.route = routeSel.value; persistState(); }
 };
 
-fileInput.onchange = () => {
-  const f = fileInput.files[0]; if (!f) return;
-  const isText = /^text\//.test(f.type) || /\.(py|js|ts|sh|md|txt|json|csv|html|css|pine|yaml|yml|sql)$/i.test(f.name);
-  const reader = new FileReader();
-  if (isText) {
-    if (f.size > 1024 * 1024) { alert("File teks maks 1 MB"); return; }
-    reader.onload = () => {
-      attachment = { kind: "text", name: f.name, text: reader.result };
-      fileNameEl.textContent = `📄 ${f.name}`; fileChip.style.display = "inline-flex";
-    };
-    reader.readAsText(f);
-  } else {
-    if (f.size > 18 * 1024 * 1024) { alert("File maks 18 MB"); return; }
-    reader.onload = () => {
-      const b64 = String(reader.result).split(",")[1];
+fileInput.onchange = async () => {
+  const files = Array.from(fileInput.files || []);
+  if (!files.length) return;
+  let curTxt = attachments.filter(x => x.kind === "text").reduce((s, x) => s + getAttSize(x), 0);
+  let curBin = attachments.filter(x => x.kind !== "text").reduce((s, x) => s + getAttSize(x), 0);
+  const skipped = [];
+  for (const f of files) {
+    const isText = /^text\//.test(f.type) || /\.(py|js|ts|sh|md|txt|json|csv|html|css|pine|yaml|yml|sql|xml|log|ini|conf)$/i.test(f.name);
+    if (isText) {
+      if (curTxt + f.size > MAX_TEXT_TOTAL) { skipped.push(`${f.name} (total teks > 2 MB)`); continue; }
+      const text = await f.text();
+      attachments.push({ kind: "text", name: f.name, text, size: f.size });
+      curTxt += f.size;
+    } else {
+      if (curBin + f.size > MAX_BIN_TOTAL) { skipped.push(`${f.name} (total lampiran > 20 MB)`); continue; }
+      const dataUrl = await new Promise((res, rej) => {
+        const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f);
+      });
+      const b64 = String(dataUrl).split(",")[1];
       const kind = f.type.startsWith("image/") ? "image" : "binary";
-      attachment = { kind, name: f.name, mime: f.type || "application/octet-stream", data: b64 };
-      fileNameEl.textContent = `${kind === "image" ? "🖼" : "📎"} ${f.name}`; fileChip.style.display = "inline-flex";
-    };
-    reader.readAsDataURL(f);
+      attachments.push({ kind, name: f.name, mime: f.type || "application/octet-stream", data: b64, size: f.size });
+      curBin += f.size;
+    }
+  }
+  fileInput.value = "";
+  renderFileTray();
+  if (skipped.length) {
+    alert("Sebagian file dilewati agar aman untuk RAM/API:\n- " + skipped.join("\n- "));
   }
 };
 
@@ -2441,6 +2509,7 @@ function inlineMd(s) {
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
 }
+const mathStore = [];
 function renderMd(raw) {
   const blocks = [];
   let text = String(raw || "").replace(/```([a-zA-Z0-9_+-]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
@@ -2483,6 +2552,21 @@ function renderMd(raw) {
     }
     return `\n${id}\n`;
   });
+  text = text.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr) => {
+    const id = mathStore.length; mathStore.push({ expr: expr.trim(), display: true });
+    return `@@MATH_${id}@@`;
+  }).replace(/\\\[([\s\S]+?)\\\]/g, (_, expr) => {
+    const id = mathStore.length; mathStore.push({ expr: expr.trim(), display: true });
+    return `@@MATH_${id}@@`;
+  }).replace(/\\\(([\s\S]+?)\\\)/g, (_, expr) => {
+    const id = mathStore.length; mathStore.push({ expr: expr.trim(), display: false });
+    return `@@MATH_${id}@@`;
+  }).replace(/(^|[^\\\$])\$([^\s\$\n][^\$\n]*?[^\s\$\n]|[^\s\$\n])\$(?=[^\d]|$)/g, (m, pre, expr) => {
+    if (!/[\\^_{}=+\-*/<>]/.test(expr) && !/[a-zA-Z]/.test(expr)) return m;
+    if (/^\d+(?:[.,]\d+)?$/.test(expr.trim())) return m;
+    const id = mathStore.length; mathStore.push({ expr: expr.trim(), display: false });
+    return `${pre}@@MATH_${id}@@`;
+  });
   const lines = esc(text).split("\n");
   let out = [], i = 0;
   while (i < lines.length) {
@@ -2511,7 +2595,13 @@ function renderMd(raw) {
     if (ln.trim() === "") { i++; continue; }
     out.push(`<p>${inlineMd(ln)}</p>`); i++;
   }
-  return out.join("");
+  return out.join("").replace(/@@MATH_(\d+)@@/g, (_, i) => {
+    const item = mathStore[+i];
+    if (!item) return "";
+    return item.display
+      ? `<span class="math-node math-display" data-math="${+i}">${esc("$$" + item.expr + "$$")}</span>`
+      : `<span class="math-node" data-math="${+i}">${esc("$" + item.expr + "$")}</span>`;
+  });
 }
 
 window.copyCode = async (idx, btn) => {
@@ -2731,6 +2821,37 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+let _katexLoading = null;
+function loadKatex() {
+  if (window.katex) return Promise.resolve(window.katex);
+  if (_katexLoading) return _katexLoading;
+  _katexLoading = new Promise((resolve, reject) => {
+    const css = document.createElement("link");
+    css.rel = "stylesheet";
+    css.href = "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css";
+    document.head.appendChild(css);
+    const s = document.createElement("script");
+    s.src = "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js";
+    s.onload = () => resolve(window.katex);
+    s.onerror = () => reject(new Error("Gagal memuat KaTeX dari CDN."));
+    document.head.appendChild(s);
+  });
+  return _katexLoading;
+}
+async function renderMathIn(container) {
+  const nodes = container.querySelectorAll(".math-node[data-math]");
+  if (!nodes.length) return;
+  let katex;
+  try { katex = await loadKatex(); } catch { return; }
+  nodes.forEach(el => {
+    const item = mathStore[+el.getAttribute("data-math")];
+    if (!item) return;
+    try {
+      katex.render(item.expr, el, { displayMode: !!item.display, throwOnError: false });
+    } catch {}
+  });
+}
+
 let _mermaidLoading = null;
 function loadMermaid() {
   if (window.mermaid) return Promise.resolve(window.mermaid);
@@ -2888,9 +3009,9 @@ sendBtn.onclick = () => {
 
 async function send() {
   const rawText = inputEl.value.trim();
-  if ((!rawText && !attachment) || isSending) return;
+  if ((!rawText && !attachments.length) || isSending) return;
   let session = getActiveSession();
-  const displayTitle = rawText || (attachment ? attachment.name : "Percakapan baru");
+  const displayTitle = rawText || (attachments.length === 1 ? attachments[0].name : `${attachments.length} file`);
   if (!session) {
     session = createSession(shortenTitle(displayTitle));
   } else if (session.items.length === 0) {
@@ -2898,22 +3019,29 @@ async function send() {
     renderTabs();
   }
 
-  let displayMsg = rawText || `Analisis file: ${attachment.name}`;
-  let sendContent = rawText || "Analisis lampiran ini dengan ringkas dan jelas.";
-  let sendAtt = null;
-  if (attachment) {
-    if (attachment.kind === "text") {
-      displayMsg = `[${attachment.name}]\n${displayMsg}`;
-      sendContent = `Berikut isi file ${attachment.name}:\n\`\`\`\n${attachment.text}\n\`\`\`\n\n${sendContent}`;
-    } else {
-      displayMsg = `[${attachment.name}]\n${displayMsg}`;
-      sendAtt = attachment;
+  let displayMsg = rawText || (attachments.length === 1 ? `Analisis file: ${attachments[0].name}` : `Analisis ${attachments.length} file`);
+  let sendContent = rawText || "Analisis semua lampiran ini dengan ringkas dan jelas.";
+  const sendAtts = [];
+  if (attachments.length) {
+    const badges = attachments.map(a => `[${a.name}]`).join(" ");
+    displayMsg = `${badges}\n${displayMsg}`;
+    const textBlocks = [];
+    for (const a of attachments) {
+      if (a.kind === "text") {
+        textBlocks.push(`Berikut isi file ${a.name}:\n\`\`\`\n${a.text}\n\`\`\``);
+      } else {
+        sendAtts.push({ kind: a.kind, name: a.name, mime: a.mime, data: a.data });
+      }
+    }
+    if (textBlocks.length) {
+      sendContent = `${textBlocks.join("\n\n")}\n\n${sendContent}`;
     }
   }
 
   inputEl.value = ""; inputEl.style.height = "auto";
-  attachment = null; fileInput.value = ""; fileChip.style.display = "none";
-  executeChatRequest(session, displayMsg, sendContent, sendAtt, false);
+  attachments = [];
+  renderFileTray();
+  executeChatRequest(session, displayMsg, sendContent, sendAtts, false);
 }
 
 async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isRetry) {
@@ -2948,7 +3076,7 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
         route: routeUsed,
         focus: session.focus,
         messages: session.history,
-        attachment: sendAtt,
+        attachments: Array.isArray(sendAtt) ? sendAtt : (sendAtt ? [sendAtt] : []),
         use_web: webEnabled && webAvailable,
       }),
     });
@@ -2968,7 +3096,7 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
     session.items.push(aiItem);
     if (activeId === targetSessionId) {
       aDiv.innerHTML = buildAiHtml(aiItem);
-      renderMermaidIn(aDiv);
+      renderMermaidIn(aDiv); renderMathIn(aDiv);
       statusLine.textContent = `${data.provider} (${data.elapsed}s)`;
     }
     persistState();
@@ -3065,11 +3193,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", "0"))
             body = json.loads(self.rfile.read(length).decode("utf-8"))
+            atts = body.get("attachments")
+            if atts is None and body.get("attachment"):
+                atts = [body.get("attachment")]
             res = dispatch_chat(
                 route=body.get("route", "chat"),
                 messages=body.get("messages", []),
                 focus=body.get("focus", ""),
-                attachment=body.get("attachment"),
+                attachments=atts,
                 use_web=bool(body.get("use_web", False)),
             )
             self._send_json(200, res)
