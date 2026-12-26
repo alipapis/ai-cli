@@ -2854,6 +2854,25 @@ HTML_PAGE = r"""<!doctype html>
 
       <!-- MENU UTAMA (Diurutkan dari dampak terbesar di atas ke data/output di bawah) -->
       <div class="set-view active" id="setViewHome">
+        <div class="set-group-label">Akun &amp; Koneksi</div>
+        <button type="button" class="set-item" id="openStatusFromSettings">
+          <span class="set-item-ico"><span class="dot-ok" id="statusDot"></span></span>
+          <span class="set-item-body">
+            <span class="set-item-title">Status API</span>
+            <span class="set-item-sub">4 LLM + 2 Web Search &amp; meteran OpenRouter</span>
+          </span>
+          <span class="status-pill" id="statusSummary">memuat...</span>
+          <span class="set-item-chev">›</span>
+        </button>
+        <button type="button" class="set-item" data-go="setViewApps">
+          <span class="set-item-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11 4.93"/><path d="M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07L13 19.07"/></svg></span>
+          <span class="set-item-body">
+            <span class="set-item-title">Aplikasi Terhubung</span>
+            <span class="set-item-sub">Status konektor aplikasi &amp; MCP (Tahap 5)</span>
+          </span>
+          <span class="set-item-chev">›</span>
+        </button>
+
         <div class="set-group-label">Kecerdasan Personal</div>
         <button type="button" class="set-item" data-go="setViewMemory">
           <span class="set-item-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
@@ -2886,25 +2905,6 @@ HTML_PAGE = r"""<!doctype html>
           <span class="set-item-body">
             <span class="set-item-title">Batas Upload</span>
             <span class="set-item-sub" id="uploadSummarySub">Default: 2 MB teks/kode · 20 MB gambar/PDF</span>
-          </span>
-          <span class="set-item-chev">›</span>
-        </button>
-
-        <div class="set-group-label">Akun &amp; Koneksi</div>
-        <button type="button" class="set-item" id="openStatusFromSettings">
-          <span class="set-item-ico"><span class="dot-ok" id="statusDot"></span></span>
-          <span class="set-item-body">
-            <span class="set-item-title">Status API</span>
-            <span class="set-item-sub">4 LLM + 2 Web Search &amp; meteran OpenRouter</span>
-          </span>
-          <span class="status-pill" id="statusSummary">memuat...</span>
-          <span class="set-item-chev">›</span>
-        </button>
-        <button type="button" class="set-item" data-go="setViewApps">
-          <span class="set-item-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11 4.93"/><path d="M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07L13 19.07"/></svg></span>
-          <span class="set-item-body">
-            <span class="set-item-title">Aplikasi Terhubung</span>
-            <span class="set-item-sub">Status konektor aplikasi &amp; MCP (Tahap 5)</span>
           </span>
           <span class="set-item-chev">›</span>
         </button>
@@ -3493,8 +3493,8 @@ function updateWebToggleUI(ws) {
       webToggleBtn.classList.remove("on", "exhausted");
       webToggleBtn.setAttribute("aria-pressed", "false");
       webToggleBtn.title = webStatusText;
-      const sp = webToggleBtn.querySelector("span"); if (sp) sp.textContent = "Web";
       updateWebRangeUI();
+      if (typeof syncModeChips === "function") syncModeChips();
       return;
     }
     if (ws.all_exhausted || !ws.any_available) {
@@ -3505,8 +3505,8 @@ function updateWebToggleUI(ws) {
       webToggleBtn.classList.add("exhausted");
       webToggleBtn.setAttribute("aria-pressed", "false");
       webToggleBtn.title = webStatusText;
-      const sp = webToggleBtn.querySelector("span"); if (sp) sp.textContent = "Habis";
       updateWebRangeUI();
+      if (typeof syncModeChips === "function") syncModeChips("Habis");
       return;
     }
     webToggleBtn.disabled = false;
@@ -3517,13 +3517,17 @@ function updateWebToggleUI(ws) {
   webToggleBtn.classList.toggle("on", webEnabled && webAvailable);
   webToggleBtn.setAttribute("aria-pressed", String(webEnabled && webAvailable));
   webToggleBtn.title = webEnabled ? `${webStatusText} · Aktif` : `${webStatusText} · Klik untuk aktifkan`;
-  const sp = webToggleBtn.querySelector("span"); if (sp) sp.textContent = "Web";
   updateWebRangeUI();
+  if (typeof syncModeChips === "function") syncModeChips();
 }
 webToggleBtn.onclick = () => {
   if (webToggleBtn.disabled || !webAvailable) return;
   webEnabled = !webEnabled;
   updateWebToggleUI(null);
+  if (typeof attachMenu !== "undefined" && attachMenu) {
+    attachMenu.classList.remove("open");
+    attachBtn.setAttribute("aria-expanded", "false");
+  }
 };
 const statusTableBody = document.getElementById("statusTableBody");
 const tabListEl = document.getElementById("tabList");
@@ -4294,11 +4298,14 @@ const agentChipOff = document.getElementById("agentChipOff");
 const agentMenuPill = document.getElementById("agentMenuPill");
 let agentEnabled = false;
 let agentConfig = { maxSteps: 5, instructions: "" };
-function syncModeChips() {
+function syncModeChips(webLabelOverride = "") {
   const webOn = Boolean(webEnabled && webAvailable);
   if (webActiveChip) webActiveChip.style.display = webOn ? "inline-flex" : "none";
-  if (webMenuPill) { webMenuPill.textContent = webOn ? "ON" : "OFF"; webMenuPill.classList.toggle("on", webOn); }
-  if (webToggle) { webToggle.setAttribute("aria-checked", webOn ? "true" : "false"); }
+  if (webMenuPill) {
+    webMenuPill.textContent = webLabelOverride || (webOn ? "ON" : "OFF");
+    webMenuPill.classList.toggle("on", webOn && !webLabelOverride);
+  }
+  if (webToggleBtn) { webToggleBtn.setAttribute("aria-checked", webOn ? "true" : "false"); }
   if (agentActiveChip) agentActiveChip.style.display = agentEnabled ? "inline-flex" : "none";
   if (agentChipLabel) agentChipLabel.textContent = `Agent · maks ${agentConfig.maxSteps}`;
   if (agentMenuPill) { agentMenuPill.textContent = agentEnabled ? "ON" : "OFF"; agentMenuPill.classList.toggle("on", agentEnabled); }
@@ -4326,8 +4333,8 @@ if (agentChipOff) {
 }
 if (webChipOff) {
   webChipOff.addEventListener("click", () => {
-    if (typeof webToggle !== "undefined" && webToggle) webToggle.click();
-    syncModeChips();
+    webEnabled = false;
+    updateWebToggleUI(null);
   });
 }
 // Dual-mode Voice Input: Web Speech API -> fallback MediaRecorder + Groq Whisper
