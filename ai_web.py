@@ -58,6 +58,21 @@ PROVIDERS = {
         "native_gemini": False,
         "reset_note": "Tanpa reset harian",
     },
+    "NVIDIA": {
+        "name": "NVIDIA",
+        "key_env": "NVIDIA_API_KEY",
+        "url": "https://integrate.api.nvidia.com/v1/chat/completions",
+        "chat_models": [
+            "nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
+        ],
+        "code_models": [
+            "nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
+        ],
+        "native_gemini": False,
+        "reset_note": "Rate limit ~40 RPM (tanpa batas kredit)",
+    },
     "OpenRouter": {
         "name": "OpenRouter",
         "key_env": "OPENROUTER_API_KEY",
@@ -77,8 +92,8 @@ PROVIDERS = {
     },
 }
 
-CHAT_ORDER = ["Groq", "Gemini", "Zai", "OpenRouter"]
-CODE_ORDER = ["Gemini", "Zai", "Groq", "OpenRouter"]
+CHAT_ORDER = ["Groq", "Gemini", "Zai", "NVIDIA", "OpenRouter"]
+CODE_ORDER = ["Gemini", "Zai", "Groq", "NVIDIA", "OpenRouter"]
 
 # Pure RAM metrics (no microSD writes)
 LATENCY = {k: {"avg": None, "n": 0, "last": None} for k in PROVIDERS}
@@ -2736,6 +2751,7 @@ HTML_PAGE = r"""<!doctype html>
             <option value="Gemini">Gemini</option>
             <option value="Groq">Groq</option>
             <option value="Zai">Z.ai</option>
+            <option value="NVIDIA">NVIDIA</option>
             <option value="OpenRouter">OpenRouter</option>
           </select>
           <button type="button" class="mic-btn" id="micBtn" title="Input suara (Web Speech → fallback Groq Whisper)" aria-label="Input suara">
@@ -2807,6 +2823,7 @@ HTML_PAGE = r"""<!doctype html>
             <option value="Gemini">Gemini</option>
             <option value="Groq">Groq</option>
             <option value="Zai">Z.ai</option>
+            <option value="NVIDIA">NVIDIA</option>
             <option value="OpenRouter">OpenRouter</option>
           </select>
         </div>
@@ -2859,7 +2876,7 @@ HTML_PAGE = r"""<!doctype html>
           <span class="set-item-ico"><span class="dot-ok" id="statusDot"></span></span>
           <span class="set-item-body">
             <span class="set-item-title">Status API</span>
-            <span class="set-item-sub">4 LLM + 2 Web Search &amp; meteran OpenRouter</span>
+            <span class="set-item-sub">5 LLM + 2 Web Search &amp; meteran OpenRouter</span>
           </span>
           <span class="status-pill" id="statusSummary">memuat...</span>
           <span class="set-item-chev">›</span>
