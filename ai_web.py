@@ -1100,8 +1100,9 @@ HTML_PAGE = r"""<!doctype html>
     padding: 8px 10px; border-radius: 9px; cursor: pointer; text-align: left;
   }
   @media (hover: hover) and (pointer: fine) {
-    .slash-item:hover { background: var(--bg); }
+    .slash-item:hover, .slash-item.active { background: var(--bg); }
   }
+  .slash-item.active { outline: 1px solid var(--accent); }
   .slash-cmd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--accent); font-weight: 600; }
   .skill-card {
     background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
@@ -3435,6 +3436,27 @@ inputEl.addEventListener("focus", () => {
   }
 });
 inputEl.onkeydown = (e) => {
+  const sp = document.getElementById("slashPop");
+  if (sp && sp.classList.contains("open") && slashMatches.length) {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      slashActiveIdx = (slashActiveIdx + 1) % slashMatches.length;
+      updateSlashActive();
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      slashActiveIdx = (slashActiveIdx - 1 + slashMatches.length) % slashMatches.length;
+      updateSlashActive();
+      return;
+    }
+    if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+      e.preventDefault();
+      const chosen = slashMatches[slashActiveIdx] || slashMatches[0];
+      if (chosen) window.pickSlash(chosen.cmd);
+      return;
+    }
+  }
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     if (!isSending) send();
@@ -4065,15 +4087,25 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-// Slash command autocomplete popover
+// Slash command autocomplete popover (keyboard + mouse)
+let slashMatches = [];
+let slashActiveIdx = 0;
+function updateSlashActive() {
+  slashPop.querySelectorAll(".slash-item").forEach((el, idx) => {
+    const isAct = idx === slashActiveIdx;
+    el.classList.toggle("active", isAct);
+    if (isAct) el.scrollIntoView({ block: "nearest" });
+  });
+}
 inputEl.addEventListener("input", () => {
   const val = inputEl.value;
   if (val.startsWith("/") && !val.includes(" ") && skillsState.length) {
     const q = val.slice(1).toLowerCase();
-    const matches = skillsState.filter(s => s.cmd.includes(q) || s.name.toLowerCase().includes(q));
-    if (matches.length) {
-      slashPop.innerHTML = matches.map(s =>
-        `<button type="button" class="slash-item" onclick="pickSlash('${esc(s.cmd)}')">` +
+    slashMatches = skillsState.filter(s => s.cmd.includes(q) || s.name.toLowerCase().includes(q));
+    if (slashMatches.length) {
+      slashActiveIdx = 0;
+      slashPop.innerHTML = slashMatches.map((s, idx) =>
+        `<button type="button" class="slash-item${idx === 0 ? " active" : ""}" onmouseenter="slashActiveIdx=${idx};updateSlashActive()" onclick="pickSlash('${esc(s.cmd)}')">` +
         `<span><span class="slash-cmd">/${esc(s.cmd)}</span> · ${esc(s.name)}</span>` +
         `<span style="font-size:11px;color:var(--muted)">${s.useWeb ? "Web" : (s.route || "Auto")}</span>` +
         `</button>`
@@ -4082,10 +4114,12 @@ inputEl.addEventListener("input", () => {
       return;
     }
   }
+  slashMatches = [];
   slashPop.classList.remove("open");
 });
 window.pickSlash = (cmd) => {
   inputEl.value = `/${cmd} `;
+  slashMatches = [];
   slashPop.classList.remove("open");
   inputEl.focus();
 };
