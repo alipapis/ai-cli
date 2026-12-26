@@ -286,18 +286,87 @@ def _is_trusted_domain(domain: str) -> bool:
     return _get_source_tier(domain) in (1, 2)
 
 
-def _detect_search_intent(query: str):
+WEB_RANGE_SPECS = {
+    "1d":  ("Hari ini", "day", 1, 0),
+    "1w":  ("1 minggu", "week", 7, 0),
+    "2w":  ("2 minggu", None, 14, 0),
+    "3w":  ("3 minggu", None, 21, 0),
+    "1m":  ("1 bulan", "month", 30, 1),
+    "3m":  ("3 bulan", None, 91, 3),
+    "6m":  ("6 bulan", None, 182, 6),
+    "9m":  ("9 bulan", None, 273, 9),
+    "12m": ("1 tahun", "year", 365, 12),
+    "15m": ("1 thn 3 bln", None, 456, 15),
+    "18m": ("1 thn 6 bln", None, 547, 18),
+    "21m": ("1 thn 9 bln", None, 638, 21),
+    "24m": ("2 tahun", None, 730, 24),
+    "27m": ("2 thn 3 bln", None, 821, 27),
+    "30m": ("2 thn 6 bln", None, 912, 30),
+    "33m": ("2 thn 9 bln", None, 1003, 33),
+    "36m": ("3 tahun", None, 1095, 36),
+    "39m": ("3 thn 3 bln", None, 1186, 39),
+    "42m": ("3 thn 6 bln", None, 1277, 42),
+    "45m": ("3 thn 9 bln", None, 1368, 45),
+    "48m": ("4 tahun", None, 1460, 48),
+}
+
+
+def _resolve_web_range(web_range: str = ""):
+    rid = (web_range or "").strip().lower()
+    if rid not in WEB_RANGE_SPECS:
+        return None
+    label, native_tr, days, months = WEB_RANGE_SPECS[rid]
+    end_d = datetime.date.today()
+    start_d = end_d - datetime.timedelta(days=days)
+    return {
+        "id": rid,
+        "label": label,
+        "time_range": native_tr,
+        "days": days,
+        "months": months,
+        "recency_minutes": days * 1440,
+        "start_date": start_d.isoformat(),
+        "end_date": end_d.isoformat(),
+    }
+
+
+def _detect_search_intent(query: str, web_range: str = ""):
     q = (query or "").strip()
     is_news = bool(_NEWS_RE.search(q))
     is_today = bool(_TODAY_RE.search(q))
+    rng = _resolve_web_range(web_range)
+    if rng:
+        return {
+            "is_news": is_news,
+            "time_range": rng["time_range"],
+            "start_date": rng["start_date"],
+            "end_date": rng["end_date"],
+            "recency_minutes": rng["recency_minutes"],
+            "range_label": rng["label"],
+            "range_days": rng["days"],
+            "max_results": 10 if is_news else 8,
+        }
     if is_news:
         return {
             "is_news": True,
             "time_range": "day" if is_today else "week",
+            "start_date": None,
+            "end_date": None,
             "recency_minutes": 1440 if is_today else 10080,
+            "range_label": "Hari ini" if is_today else "1 minggu",
+            "range_days": 1 if is_today else 7,
             "max_results": 10,
         }
-    return {"is_news": False, "time_range": None, "recency_minutes": None, "max_results": 6}
+    return {
+        "is_news": False,
+        "time_range": None,
+        "start_date": None,
+        "end_date": None,
+        "recency_minutes": None,
+        "range_label": "",
+        "range_days": None,
+        "max_results": 6,
+    }
 
 
 def _enrich_result(title: str, url: str, snippet: str, pub_date: str = ""):
@@ -381,9 +450,13 @@ def _call_tavily(query: str, api_key: str, max_results: int = 10, intent=None):
         "include_answer": False,
         "exclude_domains": SPAM_EXCLUDE_DOMAINS,
     }
-    if intent["is_news"]:
-        base["topic"] = "news"
+    if intent.get("time_range"):
         base["time_range"] = intent["time_range"]
+    elif intent.get("start_date") and intent.get("end_date"):
+        base["start_date"] = intent["start_date"]
+        base["end_date"] = intent["end_date"]
+    if intent.get("is_news"):
+        base["topic"] = "news"
         base["include_published_date"] = True
         strict = dict(base)
         strict["include_domains"] = TRUSTED_NEWS_DOMAINS
@@ -433,9 +506,14 @@ def _call_tinysearch(query: str, api_key: str, max_results: int = 10, intent=Non
         "query": query,
         "exclude_domains": ",".join(SPAM_EXCLUDE_DOMAINS),
     }
-    if intent["is_news"]:
-        params["domain_type"] = "news"
+    if intent.get("start_date") and (intent.get("range_days") or 0) > 31:
+        yr_start = intent["start_date"][:4]
+        yr_end = intent["end_date"][:4]
+        params["query"] = f"{query} {yr_start}-{yr_end}" if yr_start != yr_end else f"{query} {yr_end}"
+    if intent.get("recency_minutes"):
         params["recency_minutes"] = intent["recency_minutes"]
+    if intent.get("is_news"):
+        params["domain_type"] = "news"
         strict = dict(params)
         strict["include_domains"] = ",".join(TRUSTED_NEWS_DOMAINS)
         res = _tinysearch_get(strict, api_key, limit)
@@ -451,12 +529,12 @@ def _call_tinysearch(query: str, api_key: str, max_results: int = 10, intent=Non
     return _tinysearch_get(params, api_key, limit)
 
 
-def run_web_search(query: str):
+def run_web_search(query: str, web_range: str = ""):
     q = (query or "").strip()[:300]
     if not q:
         return None, [], "Query pencarian kosong.", build_search_status()
 
-    intent = _detect_search_intent(q)
+    intent = _detect_search_intent(q, web_range)
     now = time.time()
     errors = []
     for name in SEARCH_ORDER:
@@ -716,7 +794,7 @@ def call_gemini_native(prov: dict, model: str, api_key: str, messages: list, att
     return "".join(texts).strip(), "\n".join(thoughts).strip(), elapsed
 
 
-def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_web: bool = False, personal=None, search_query: str = ""):
+def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_web: bool = False, personal=None, search_query: str = "", web_range: str = ""):
     att_list = _norm_attachments(attachments)
     has_binary = any(a.get("kind") == "binary" for a in att_list)
     has_image = any(a.get("kind") == "image" for a in att_list)
@@ -742,12 +820,14 @@ def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_
         raw_q = (search_query or "").strip() or next((m.get("content", "") for m in reversed(trimmed_msgs) if m.get("role") == "user"), "")
         # Bersihkan awalan instruksi skill jika masih terbawa
         raw_q = re.sub(r"\s*Pisahkan sumber primer.*$", "", raw_q, flags=re.I | re.S).strip()
-        s_prov, s_results, s_err, s_status = run_web_search(raw_q)
+        s_prov, s_results, s_err, s_status = run_web_search(raw_q, web_range=web_range)
+        rng_info = _resolve_web_range(web_range)
+        rng_text = f" | Rentang user: {rng_info['label']} ({rng_info['start_date']} s/d {rng_info['end_date']})" if rng_info else ""
         if s_prov and s_results:
             verif = _assess_verification(s_results)
             today_str = datetime.date.today().isoformat()
             ctx_lines = [
-                f"[HASIL PENCARIAN WEB TERKINI via {s_prov} | Tanggal hari ini: {today_str}]",
+                f"[HASIL PENCARIAN WEB TERKINI via {s_prov} | Tanggal hari ini: {today_str}{rng_text}]",
                 f"[TINGKAT VERIFIKASI: {verif['label']}]",
             ]
             for i, r in enumerate(s_results, 1):
@@ -762,7 +842,12 @@ def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_
                 "2) Bila tidak ada sumber primer/mainstream namun ada >=5 situs [NON-MAINSTREAM] berbeda yang selaras, sebut sebagai 'konsensus non-mainstream (tetap perlu cek ulang)', bukan fakta mutlak. "
                 "3) Abaikan atau tandai secara eksplisit bila ada hasil tanpa tanggal, usang, atau hanya dari sedikit blog tidak dikenal. "
                 "4) Jangan mengarang isi berita di luar ringkasan di atas. "
-                "5) Tepat di bawah setiap poin berita yang dikutip, wajib taruh satu link Markdown [Selengkapnya](URL_ASLI) memakai URL persis dari daftar di atas."
+                "5) Tepat di bawah setiap poin berita yang dikutip, wajib taruh satu link Markdown [Selengkapnya](URL_ASLI) memakai URL persis dari daftar di atas. "
+                "6) Khusus rangkuman/analisis berita, setelah daftar fakta berita tambahkan secara ringkas: "
+                "(a) **Kesimpulan Dampak & Alasan Logis** yang menjelaskan MENGAPA kesimpulan ditarik dari keterkaitan berita-berita yang dikutip (bukan kesimpulan kosong); "
+                "(b) **Rekomendasi Aksi (Dampak Positif & Negatif)** dalam 5 lapis ringkas: "
+                "**Individu/Rumah Tangga**, **Bisnis/Industri & Pasar**, **Negara**, **Global**, dan **Indikator Pantauan** (1-3 angka/jadwal rilis penentu arah berikutnya). "
+                "Jika rentang waktu belum mencakup data kuartalan/tahunan resmi dari lembaga primer, sebutkan keterbatasan itu secara singkat."
             )
             sys_prompt = sys_prompt + "\n\n" + "\n".join(ctx_lines)
             web_meta = {
@@ -1388,6 +1473,16 @@ HTML_PAGE = r"""<!doctype html>
     transition: background .22s cubic-bezier(.22,1,.36,1), color .22s cubic-bezier(.22,1,.36,1), border-color .22s cubic-bezier(.22,1,.36,1), opacity .22s ease;
   }
   .web-toggle svg { width: 13px; height: 13px; flex-shrink: 0; }
+  .web-range-btn {
+    display: none; align-items: center; justify-content: center;
+    height: 30px; padding: 0 9px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--bg); color: var(--accent);
+    font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap;
+    flex-shrink: 0; transition: border-color .15s, background .15s, transform .12s;
+  }
+  .web-range-btn.show { display: inline-flex; }
+  .web-range-btn:hover { border-color: var(--accent); background: var(--surface-hover); }
+  .web-range-btn:active { transform: scale(.94); }
   .web-toggle.on {
     background: var(--accent); color: var(--accent-ink); border-color: var(--accent);
     font-weight: 600;
@@ -1800,6 +1895,7 @@ HTML_PAGE = r"""<!doctype html>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
             <span>Web</span>
           </button>
+          <button type="button" class="web-range-btn" id="webRangeBtn" title="Klik untuk ganti rentang waktu pencarian web (berurutan)">1 mgg</button>
           <select id="routeSelect" class="route" title="Mode / Provider">
             <option value="chat">Auto (Cepat)</option>
             <option value="code">Code (Kualitas)</option>
@@ -2185,6 +2281,44 @@ const statusSummary = document.getElementById("statusSummary");
 const statusModal = document.getElementById("statusModal");
 const searchStatusBody = document.getElementById("searchStatusBody");
 const webToggleBtn = document.getElementById("webToggle");
+const webRangeBtn = document.getElementById("webRangeBtn");
+const WEB_RANGES = [
+  { id: "1d", label: "Hari ini", full: "Hari ini (24 jam)" },
+  { id: "1w", label: "1 mgg", full: "1 minggu terakhir" },
+  { id: "2w", label: "2 mgg", full: "2 minggu terakhir" },
+  { id: "3w", label: "3 mgg", full: "3 minggu terakhir" },
+  { id: "1m", label: "1 bln", full: "1 bulan terakhir" },
+  { id: "3m", label: "3 bln", full: "3 bulan terakhir" },
+  { id: "6m", label: "6 bln", full: "6 bulan terakhir" },
+  { id: "9m", label: "9 bln", full: "9 bulan terakhir" },
+  { id: "12m", label: "1 thn", full: "1 tahun terakhir" },
+  { id: "15m", label: "1t 3b", full: "1 tahun 3 bulan terakhir" },
+  { id: "18m", label: "1t 6b", full: "1 tahun 6 bulan terakhir" },
+  { id: "21m", label: "1t 9b", full: "1 tahun 9 bulan terakhir" },
+  { id: "24m", label: "2 thn", full: "2 tahun terakhir" },
+  { id: "27m", label: "2t 3b", full: "2 tahun 3 bulan terakhir" },
+  { id: "30m", label: "2t 6b", full: "2 tahun 6 bulan terakhir" },
+  { id: "33m", label: "2t 9b", full: "2 tahun 9 bulan terakhir" },
+  { id: "36m", label: "3 thn", full: "3 tahun terakhir" },
+  { id: "39m", label: "3t 3b", full: "3 tahun 3 bulan terakhir" },
+  { id: "42m", label: "3t 6b", full: "3 tahun 6 bulan terakhir" },
+  { id: "45m", label: "3t 9b", full: "3 tahun 9 bulan terakhir" },
+  { id: "48m", label: "4 thn", full: "4 tahun terakhir" },
+];
+let webRangeIdx = 1; // default: 1 minggu
+function updateWebRangeUI() {
+  if (!webRangeBtn) return;
+  const r = WEB_RANGES[webRangeIdx] || WEB_RANGES[1];
+  webRangeBtn.textContent = r.label;
+  webRangeBtn.title = `Rentang web: ${r.full} · Klik untuk lanjut (${webRangeIdx + 1}/${WEB_RANGES.length})`;
+  webRangeBtn.classList.toggle("show", webEnabled && webAvailable);
+}
+if (webRangeBtn) {
+  webRangeBtn.onclick = () => {
+    webRangeIdx = (webRangeIdx + 1) % WEB_RANGES.length;
+    updateWebRangeUI();
+  };
+}
 let webEnabled = false;
 let webAvailable = false;
 let webStatusText = "";
@@ -2200,6 +2334,7 @@ function updateWebToggleUI(ws) {
       webToggleBtn.setAttribute("aria-pressed", "false");
       webToggleBtn.title = webStatusText;
       const sp = webToggleBtn.querySelector("span"); if (sp) sp.textContent = "Web";
+      updateWebRangeUI();
       return;
     }
     if (ws.all_exhausted || !ws.any_available) {
@@ -2211,6 +2346,7 @@ function updateWebToggleUI(ws) {
       webToggleBtn.setAttribute("aria-pressed", "false");
       webToggleBtn.title = webStatusText;
       const sp = webToggleBtn.querySelector("span"); if (sp) sp.textContent = "Habis";
+      updateWebRangeUI();
       return;
     }
     webToggleBtn.disabled = false;
@@ -2222,6 +2358,7 @@ function updateWebToggleUI(ws) {
   webToggleBtn.setAttribute("aria-pressed", String(webEnabled && webAvailable));
   webToggleBtn.title = webEnabled ? `${webStatusText} · Aktif` : `${webStatusText} · Klik untuk aktifkan`;
   const sp = webToggleBtn.querySelector("span"); if (sp) sp.textContent = "Web";
+  updateWebRangeUI();
 }
 webToggleBtn.onclick = () => {
   if (webToggleBtn.disabled || !webAvailable) return;
@@ -2245,7 +2382,7 @@ const DEFAULT_SKILLS = [
     focus: "ekonomi + geopolitik",
     route: "chat",
     useWeb: true,
-    prompt: "Carikan dan rangkum berita terbaru paling kredibel hari ini mengenai: {{input}}. Pisahkan sumber primer/resmi dan media mainstream, sebutkan tanggal terbitnya, dan tulis dalam poin ringkas."
+    prompt: "Carikan dan rangkum berita paling kredibel sesuai rentang waktu yang dipilih mengenai: {{input}}. Pisahkan sumber primer/resmi dan media mainstream beserta tanggal terbit dan link [Selengkapnya](URL). Setelah daftar berita, wajib tulis: (1) Kesimpulan Dampak & Alasan Logis yang mengaitkan bukti dari berita-berita tersebut, dan (2) Rekomendasi Aksi (positif & negatif) untuk 5 lapis: Individu/Rumah Tangga, Bisnis/Industri & Pasar, Negara, Global, serta Indikator Pantauan berikutnya."
   },
   {
     cmd: "review-kode",
@@ -3651,6 +3788,7 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
         use_web: webEnabled && webAvailable,
         personal: personalState,
         search_query: searchQuery || "",
+        web_range: (WEB_RANGES[webRangeIdx] || WEB_RANGES[1]).id,
       }),
     });
     const data = await res.json();
@@ -4376,6 +4514,7 @@ class Handler(BaseHTTPRequestHandler):
                 use_web=bool(body.get("use_web", False)),
                 personal=body.get("personal"),
                 search_query=body.get("search_query", ""),
+                web_range=str(body.get("web_range") or ""),
             )
             self._send_json(200, res)
         except Exception as e:
