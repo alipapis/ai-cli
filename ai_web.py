@@ -2271,6 +2271,25 @@ HTML_PAGE = r"""<!doctype html>
   .menu-toggle-pill.on { border-color: var(--accent); color: var(--accent); background: var(--surface-hover); }
   .set-num-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
   .set-num-row input[type="number"] { width: 88px; }
+  .export-wrap { position: relative; display: inline-flex; }
+  .export-menu {
+    display: none; position: absolute; bottom: calc(100% + 6px); left: 0;
+    min-width: 215px; background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; padding: 6px; box-shadow: 0 10px 28px rgba(0,0,0,.35);
+    z-index: 60; flex-direction: column; gap: 2px;
+  }
+  .export-menu.open { display: flex; }
+  .export-item {
+    width: 100%; text-align: left; background: transparent; border: none;
+    color: var(--text); font-size: 12.5px; padding: 7px 10px; border-radius: 8px;
+    cursor: pointer; display: flex; flex-direction: column; gap: 1px;
+  }
+  .export-item:hover { background: var(--surface-hover); }
+  .export-item small { color: var(--muted); font-size: 10.5px; }
+  .preview-frame {
+    width: 100%; height: 68vh; border: 1px solid var(--border);
+    border-radius: 10px; background: #fff;
+  }
   .web-sources a { color: var(--accent); text-decoration: none; }
   .web-sources a:hover { text-decoration: underline; }
   .ai-body a { color: var(--accent); text-decoration: none; border-bottom: 1px dotted var(--accent); }
@@ -4579,7 +4598,19 @@ function buildAiHtml(data) {
   html += `<div class="ai-body">${renderMd(data.reply)}</div>`;
   html += `<div class="ai-actions">` +
     `<button class="act-btn" title="Salin jawaban" onclick="copyAiMsg(${aiIdx}, this)">${ICON_COPY}<span>Salin</span></button>` +
-    `<button class="act-btn" title="Unduh sebagai Markdown" onclick="dlAiMsg(${aiIdx})">${ICON_DL}<span>Download</span></button>` +
+    `<span class="export-wrap">` +
+      `<button class="act-btn" title="Ekspor jawaban ke berbagai format" onclick="toggleExportMenu(event, ${aiIdx})">${ICON_DL}<span>Ekspor ▾</span></button>` +
+      `<div class="export-menu" id="exportMenu_${aiIdx}">` +
+        `<button type="button" class="export-item" onclick="exportAiMsg(${aiIdx}, 'pdf')">Cetak / PDF<small>Simpan sebagai PDF dari browser</small></button>` +
+        `<button type="button" class="export-item" onclick="exportAiMsg(${aiIdx}, 'doc')">Dokumen Word (.doc)<small>Bisa dibuka di Word / Docs / LibreOffice</small></button>` +
+        `<button type="button" class="export-item" onclick="exportAiMsg(${aiIdx}, 'html')">Halaman Web (.html)<small>Tampilan lengkap &amp; berwarna</small></button>` +
+        `<button type="button" class="export-item" onclick="exportAiMsg(${aiIdx}, 'md')">Catatan (.md)<small>Format Markdown rapi</small></button>` +
+        ((/^\|.+\|\s*\n\|[\s:|\-]+\|/m.test(data.reply || ""))
+          ? `<button type="button" class="export-item" onclick="exportAiMsg(${aiIdx}, 'csv')">Tabel (.csv)<small>Buka di Excel / Google Sheets</small></button>`
+          : "") +
+        `<button type="button" class="export-item" onclick="exportAiMsg(${aiIdx}, 'txt')">Teks Biasa (.txt)<small>Teks polos tanpa format</small></button>` +
+      `</div>` +
+    `</span>` +
     `<button class="act-btn" title="Bagikan jawaban" onclick="shareAiMsg(${aiIdx}, this)">${ICON_SHARE}<span>Bagikan</span></button>` +
     `<span class="meta" style="margin-left:auto"><span>${esc(data.provider)} · ${esc(data.model)}</span><span>${data.elapsed}s</span></span>` +
   `</div>`;
@@ -4717,6 +4748,10 @@ function renderMd(raw) {
         `<div class="code-box" data-cid="${idx}">` +
         `<div class="code-head"><span>${esc(cleanLang)}</span>` +
         `<div class="code-actions">` +
+        ((cleanLang.toLowerCase() === "html" || cleanLang.toLowerCase() === "htm")
+          ? `<button class="mini-btn" onclick="previewHtmlCode(${idx})">Preview</button>` +
+            `<button class="mini-btn" onclick="printHtmlCode(${idx})">Cetak / PDF</button>`
+          : "") +
         `<button class="code-icon-btn" data-tip="Salin" aria-label="Salin" onclick="copyCode(${idx}, this)">${ICON_COPY}</button>` +
         `<button class="code-icon-btn" data-tip="Download" aria-label="Download" onclick="dlCode(${idx})">${ICON_DL}</button>` +
         `<button class="code-icon-btn" data-tip="Layar penuh" aria-label="Layar penuh" onclick="openViewer(${idx}, false)">${ICON_EXPAND}</button>` +
@@ -6265,7 +6300,129 @@ initApp();
   };
   if (typeof syncModeChips === "function") syncModeChips();
 })();
+
+let _activePreviewIdx = null;
+function _printHtmlString(htmlStr) {
+  const f = document.createElement("iframe");
+  f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden";
+  f.setAttribute("sandbox", "allow-same-origin allow-modals");
+  document.body.appendChild(f);
+  f.onload = () => {
+    try { f.contentWindow.focus(); f.contentWindow.print(); } catch {}
+    setTimeout(() => f.remove(), 1200);
+  };
+  f.srcdoc = htmlStr;
+}
+window.previewHtmlCode = (idx) => {
+  const item = codeStore[idx]; if (!item) return;
+  _activePreviewIdx = idx;
+  const modal = document.getElementById("htmlPreviewModal");
+  const frame = document.getElementById("htmlPreviewFrame");
+  if (!modal || !frame) return;
+  frame.srcdoc = item.code || "";
+  modal.classList.add("open");
+  modal.setAttribute("aria-hidden", "false");
+};
+window.printHtmlCode = (idx) => {
+  const item = codeStore[idx]; if (!item) return;
+  _printHtmlString(item.code || "");
+};
+(function(){
+  const modal = document.getElementById("htmlPreviewModal");
+  const closeBtn = document.getElementById("previewCloseBtn");
+  const printBtn = document.getElementById("previewPrintBtn");
+  const dlBtn = document.getElementById("previewDlBtn");
+  const frame = document.getElementById("htmlPreviewFrame");
+  const close = () => { if (modal) { modal.classList.remove("open"); modal.setAttribute("aria-hidden", "true"); } if (frame) frame.srcdoc = ""; };
+  if (closeBtn) closeBtn.onclick = close;
+  if (modal) modal.addEventListener("click", (e) => { if (e.target === modal) close(); });
+  if (printBtn) printBtn.onclick = () => { if (_activePreviewIdx != null) printHtmlCode(_activePreviewIdx); };
+  if (dlBtn) dlBtn.onclick = () => { if (_activePreviewIdx != null) dlCode(_activePreviewIdx); };
+})();
+
+function _closeAllExportMenus() {
+  document.querySelectorAll(".export-menu.open").forEach(m => m.classList.remove("open"));
+}
+window.toggleExportMenu = (e, idx) => {
+  e.stopPropagation();
+  const menu = document.getElementById(`exportMenu_${idx}`);
+  if (!menu) return;
+  const willOpen = !menu.classList.contains("open");
+  _closeAllExportMenus();
+  if (willOpen) menu.classList.add("open");
+};
+document.addEventListener("pointerdown", (e) => {
+  if (!e.target.closest(".export-wrap")) _closeAllExportMenus();
+});
+
+function _buildPrintableDoc(replyMd, title = "Dokumen AI Hub Lokal") {
+  const bodyHtml = renderMd(replyMd || "");
+  return `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>${esc(title)}</title><style>` +
+    `@page{size:A4;margin:18mm}` +
+    `body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#1f2328;line-height:1.6;max-width:780px;margin:24px auto;padding:0 16px}` +
+    `h1,h2,h3{margin:16px 0 8px;line-height:1.3}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13px}` +
+    `th,td{border:1px solid #d0d7de;padding:7px 9px;text-align:left;vertical-align:top;word-break:normal}` +
+    `th{background:#f6f8fa;font-weight:600}pre{background:#f6f8fa;border:1px solid #d0d7de;border-radius:6px;padding:10px;overflow-x:auto;font-size:12px}` +
+    `blockquote{border-left:3px solid #8c6d46;margin:10px 0;padding:4px 12px;color:#57606a;background:#faf8f5}` +
+    `code{background:#f6f8fa;padding:1px 4px;border-radius:4px;font-size:0.92em}` +
+    `.code-head,.code-file-card{display:none}` +
+    `@media print{body{margin:0;padding:0;max-width:none}}` +
+    `</style></head><body>${bodyHtml}</body></html>`;
+}
+function _extractCsvFromMd(md) {
+  const lines = String(md || "").split(/\r?\n/);
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].includes("|") && i + 1 < lines.length && /^\s*\|?[\s:|\-]+\|[\s:|\-]*$/.test(lines[i + 1])) {
+      const parse = r => r.trim().replace(/^\||\|$/g, "").split("|").map(c => `"${c.trim().replace(/"/g, '""')}"`).join(",");
+      out.push(parse(lines[i]));
+      i += 2;
+      while (i < lines.length && lines[i].includes("|") && lines[i].trim() !== "") { out.push(parse(lines[i])); i++; }
+      break;
+    }
+  }
+  return out.join("\n");
+}
+function _dlBlob(content, mime, filename) {
+  const blob = new Blob([content], { type: mime });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 500);
+}
+window.exportAiMsg = (idx, fmt) => {
+  _closeAllExportMenus();
+  const item = aiStore[idx]; if (!item) return;
+  const reply = item.reply || "";
+  const base = `dokumen_${idx + 1}`;
+  if (fmt === "pdf") { _printHtmlString(_buildPrintableDoc(reply, base)); return; }
+  if (fmt === "md") { _dlBlob(reply, "text/markdown;charset=utf-8", `${base}.md`); return; }
+  if (fmt === "txt") { _dlBlob(reply.replace(/[#*_`>]/g, ""), "text/plain;charset=utf-8", `${base}.txt`); return; }
+  if (fmt === "html") { _dlBlob(_buildPrintableDoc(reply, base), "text/html;charset=utf-8", `${base}.html`); return; }
+  if (fmt === "doc") { _dlBlob("\ufeff" + _buildPrintableDoc(reply, base), "application/msword;charset=utf-8", `${base}.doc`); return; }
+  if (fmt === "csv") {
+    const csv = _extractCsvFromMd(reply);
+    if (!csv) { alert("Tidak ada tabel ditemukan pada jawaban ini."); return; }
+    _dlBlob("\ufeff" + csv, "text/csv;charset=utf-8", `${base}.csv`);
+  }
+};
 </script>
+<div class="modal-backdrop" id="htmlPreviewModal" aria-hidden="true">
+  <div class="modal" style="max-width:960px;width:95vw">
+    <div class="modal-head">
+      <h2>Preview Dokumen</h2>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button type="button" class="mini-btn" id="previewPrintBtn">Cetak / PDF</button>
+        <button type="button" class="mini-btn" id="previewDlBtn">Unduh .html</button>
+        <button type="button" class="mini-btn" id="previewCloseBtn">Tutup</button>
+      </div>
+    </div>
+    <div class="modal-body" style="padding:10px">
+      <iframe id="htmlPreviewFrame" class="preview-frame" sandbox="allow-same-origin allow-modals" title="Preview Dokumen HTML"></iframe>
+    </div>
+  </div>
+</div>
 </body>
 </html>
 """
