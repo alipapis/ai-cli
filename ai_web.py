@@ -2624,11 +2624,11 @@ const DEFAULT_SKILLS = [
   },
   {
     cmd: "analisa-aset",
-    name: "Analisa Aset (Kripto/Saham)",
+    name: "Analisa Aset",
     focus: "ekonomi + keuangan + pasar",
     route: "chat",
     useWeb: true,
-    prompt: "Lakukan analisa mendalam terhadap aset berikut sesuai rentang waktu yang dipilih (dan lampiran chart/PDF jika ada): {{input}}. Gunakan format terstruktur: (1) Data Terverifikasi — cantumkan hanya angka yang benar-benar ada di sumber/lampiran beserta link [Selengkapnya](URL); jika harga/laporan resmi tidak tersedia, tulis 'Tidak ada data terverifikasi'. (2) Katalis Makro & Fundamental — pisahkan faktor jangka pendek (berita/sentimen) dan struktural (kinerja kuartalan, likuiditas, ETF/on-chain untuk kripto, atau valuasi & laporan keuangan untuk saham). (3) Skenario Bullish vs Bearish + Risiko Utama secara berimbang. (4) Keputusan Bersyarat — status objektif (akumulasi bertahap / pantau / tunggu konfirmasi / hindari) lengkap dengan pemicu konfirmasi dan syarat batal (invalidation), bukan perintah beli/jual mutlak. (5) Indikator Pantauan — 2-3 metrik atau jadwal rilis berikutnya yang menentukan skenario."
+    prompt: "Lakukan analisa mendalam terhadap aset berikut sesuai rentang waktu yang dipilih (dan lampiran chart/PDF jika ada): {{input}}. Gunakan format terstruktur: (1) Data Terverifikasi — cantumkan hanya angka/fakta yang benar-benar ada di sumber atau lampiran beserta link [Selengkapnya](URL); jika harga/laporan resmi tidak tersedia, tulis 'Tidak ada data terverifikasi'. (2) Katalis Makro & Fundamental — pisahkan faktor jangka pendek (berita/sentimen) dan struktural (sesuai jenis aset yang dianalisa: valuasi, arus kas/imbal hasil, pasokan-permintaan, likuiditas, suku bunga, regulasi, atau siklus pasar). (3) Efek Positif & Negatif — berdasarkan data yang ditemukan, pisahkan tegas antara dampak/peluang positif dan risiko/tekanan negatif bagi pemegang aset maupun rambatan ke sektor terkait/makro. (4) Kesimpulan Akhir & Keputusan Bersyarat — tulis benang merah dan alasan logis MENGAPA kesimpulan ini ditarik dari data di atas, lalu status objektif (akumulasi bertahap / pantau / tunggu konfirmasi / hindari) lengkap dengan pemicu konfirmasi dan syarat batal (invalidation), bukan perintah beli/jual mutlak. (5) Indikator Pantauan — 2-3 metrik atau jadwal rilis berikutnya yang menentukan arah selanjutnya."
   }
 ];
 let skillsState = DEFAULT_SKILLS.map(s => ({ ...s }));
