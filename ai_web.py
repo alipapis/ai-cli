@@ -3313,6 +3313,76 @@ function renderOrModelList() {
     };
   });
 }
+
+const PROV_MODELS_DEFAULT = {
+  Groq: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"],
+  Gemini: ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
+  Zai: ["glm-4.7-flash", "glm-4.5-flash"],
+  NVIDIA: ["nvidia/nemotron-3.5-super-vl-120b-a12b", "nvidia/nemotron-3.5-lightning-30b-a3b"],
+};
+let selectedProvModels = {};
+const provModelWrap = document.getElementById("provModelWrap");
+const provModelBtn = document.getElementById("provModelBtn");
+const provModelMenu = document.getElementById("provModelMenu");
+const provModelList = document.getElementById("provModelList");
+const provModelLabel = document.getElementById("provModelLabel");
+function shortProvModel(id) {
+  if (!id) return "Auto Model";
+  const tail = String(id).split("/").pop();
+  return tail.length > 22 ? tail.slice(0, 21) + "…" : tail;
+}
+function closeProvModelMenu() {
+  if (!provModelMenu || !provModelBtn) return;
+  provModelMenu.classList.remove("open");
+  provModelBtn.setAttribute("aria-expanded", "false");
+}
+function renderProvModelList(provName) {
+  if (!provModelList) return;
+  const models = PROV_MODELS_DEFAULT[provName] || [];
+  const cur = selectedProvModels[provName] || "";
+  let html = `<button type="button" class="dd-item${!cur ? " active" : ""}" data-pmid="">` +
+    `<span style="flex:1">Auto (urutan default)</span><span class="dd-tag">Default</span></button>`;
+  html += models.map(m =>
+    `<button type="button" class="dd-item${cur === m ? " active" : ""}" data-pmid="${esc(m)}" title="${esc(m)}">` +
+    `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0">${esc(shortProvModel(m))}</span></button>`
+  ).join("");
+  provModelList.innerHTML = html;
+  provModelList.querySelectorAll(".dd-item").forEach(btn => {
+    btn.onclick = () => {
+      selectedProvModels[provName] = btn.dataset.pmid || "";
+      updateProvModelUI();
+      closeProvModelMenu();
+    };
+  });
+}
+function updateProvModelUI() {
+  if (!provModelWrap || !provModelLabel || !routeSel) return;
+  const r = routeSel.value;
+  const show = Boolean(PROV_MODELS_DEFAULT[r]);
+  provModelWrap.classList.toggle("show", show);
+  if (!show) { closeProvModelMenu(); return; }
+  const cur = selectedProvModels[r] || "";
+  provModelLabel.textContent = cur ? shortProvModel(cur) : "Auto Model";
+  if (provModelBtn) provModelBtn.title = cur ? `Model ${r}: ${cur}` : `Model ${r}: otomatis (fallback aktif)`;
+  renderProvModelList(r);
+}
+if (provModelBtn && provModelMenu) {
+  provModelBtn.onclick = (e) => {
+    e.stopPropagation();
+    const willOpen = !provModelMenu.classList.contains("open");
+    if (typeof closeWebRangeMenu === "function") closeWebRangeMenu();
+    if (typeof closeRouteMenu === "function") closeRouteMenu();
+    if (typeof closeOrModelMenu === "function") closeOrModelMenu();
+    provModelMenu.classList.toggle("open", willOpen);
+    provModelBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    if (willOpen) renderProvModelList(routeSel.value);
+  };
+  document.addEventListener("pointerdown", (e) => {
+    if (provModelMenu.classList.contains("open") && !provModelWrap.contains(e.target)) closeProvModelMenu();
+  });
+}
+updateProvModelUI();
+
 function updateOrModelUI() {
   if (!orModelWrap || !orModelLabel || !routeSel) return;
   const show = routeSel.value === "OpenRouter";
@@ -6195,75 +6265,6 @@ initApp();
   };
   if (typeof syncModeChips === "function") syncModeChips();
 })();
-
-const PROV_MODELS_DEFAULT = {
-  Groq: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"],
-  Gemini: ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
-  Zai: ["glm-4.7-flash", "glm-4.5-flash"],
-  NVIDIA: ["nvidia/nemotron-3.5-super-vl-120b-a12b", "nvidia/nemotron-3.5-lightning-30b-a3b"],
-};
-let selectedProvModels = {};
-const provModelWrap = document.getElementById("provModelWrap");
-const provModelBtn = document.getElementById("provModelBtn");
-const provModelMenu = document.getElementById("provModelMenu");
-const provModelList = document.getElementById("provModelList");
-const provModelLabel = document.getElementById("provModelLabel");
-function shortProvModel(id) {
-  if (!id) return "Auto Model";
-  const tail = String(id).split("/").pop();
-  return tail.length > 22 ? tail.slice(0, 21) + "…" : tail;
-}
-function closeProvModelMenu() {
-  if (!provModelMenu || !provModelBtn) return;
-  provModelMenu.classList.remove("open");
-  provModelBtn.setAttribute("aria-expanded", "false");
-}
-function renderProvModelList(provName) {
-  if (!provModelList) return;
-  const models = PROV_MODELS_DEFAULT[provName] || [];
-  const cur = selectedProvModels[provName] || "";
-  let html = `<button type="button" class="dd-item${!cur ? " active" : ""}" data-pmid="">` +
-    `<span style="flex:1">Auto (urutan default)</span><span class="dd-tag">Default</span></button>`;
-  html += models.map(m =>
-    `<button type="button" class="dd-item${cur === m ? " active" : ""}" data-pmid="${esc(m)}" title="${esc(m)}">` +
-    `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0">${esc(shortProvModel(m))}</span></button>`
-  ).join("");
-  provModelList.innerHTML = html;
-  provModelList.querySelectorAll(".dd-item").forEach(btn => {
-    btn.onclick = () => {
-      selectedProvModels[provName] = btn.dataset.pmid || "";
-      updateProvModelUI();
-      closeProvModelMenu();
-    };
-  });
-}
-function updateProvModelUI() {
-  if (!provModelWrap || !provModelLabel || !routeSel) return;
-  const r = routeSel.value;
-  const show = Boolean(PROV_MODELS_DEFAULT[r]);
-  provModelWrap.classList.toggle("show", show);
-  if (!show) { closeProvModelMenu(); return; }
-  const cur = selectedProvModels[r] || "";
-  provModelLabel.textContent = cur ? shortProvModel(cur) : "Auto Model";
-  if (provModelBtn) provModelBtn.title = cur ? `Model ${r}: ${cur}` : `Model ${r}: otomatis (fallback aktif)`;
-  renderProvModelList(r);
-}
-if (provModelBtn && provModelMenu) {
-  provModelBtn.onclick = (e) => {
-    e.stopPropagation();
-    const willOpen = !provModelMenu.classList.contains("open");
-    if (typeof closeWebRangeMenu === "function") closeWebRangeMenu();
-    if (typeof closeRouteMenu === "function") closeRouteMenu();
-    if (typeof closeOrModelMenu === "function") closeOrModelMenu();
-    provModelMenu.classList.toggle("open", willOpen);
-    provModelBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
-    if (willOpen) renderProvModelList(routeSel.value);
-  };
-  document.addEventListener("pointerdown", (e) => {
-    if (provModelMenu.classList.contains("open") && !provModelWrap.contains(e.target)) closeProvModelMenu();
-  });
-}
-updateProvModelUI();
 </script>
 </body>
 </html>
