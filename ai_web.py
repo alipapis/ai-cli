@@ -649,6 +649,7 @@ def build_status_payload(live: bool = False):
         "total_count": len(CHAT_ORDER),
         "storage_mode": STORAGE_MODE,
         "web_search": build_search_status(),
+        "openrouter_usage": build_or_usage_status(live=live),
         "base_system": BASE_SYSTEM,
     }
 
@@ -749,6 +750,9 @@ def call_openai_compat(prov: dict, model: str, api_key: str, messages: list, att
         if parts:
             QUOTA_CACHE["Groq"] = " | ".join(parts)
 
+    tls = _ensure_threading()
+    tls.actual_model = str(data.get("model") or model).strip() or model
+    tls.usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
     msg = data["choices"][0]["message"]
     content = msg.get("content") or ""
     reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""
@@ -1149,11 +1153,32 @@ def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_
                         prov, model, api_key, full_msgs, att_list
                     )
                 record_latency(name, elapsed)
-                if name == "OpenRouter":
-                    OR_MODEL_LATENCY[model] = round(elapsed, 2)
+                served_model = model
+                if not prov["native_gemini"]:
+                    tls = _ensure_threading()
+                    act_m = getattr(tls, "actual_model", "") or model
+                    u = getattr(tls, "usage", None) or {}
+                    if name == "OpenRouter":
+                        served_model = act_m
+                        OR_MODEL_LATENCY[served_model] = round(elapsed, 2)
+                        if model != served_model and model != "openrouter/free":
+                            OR_MODEL_LATENCY[model] = round(elapsed, 2)
+                        in_t = int(u.get("prompt_tokens") or 0)
+                        out_t = int(u.get("completion_tokens") or 0)
+                        tot_t = int(u.get("total_tokens") or (in_t + out_t))
+                        try:
+                            c_val = float(u.get("cost") or 0.0)
+                        except (ValueError, TypeError):
+                            c_val = 0.0
+                        cur_u = OR_USAGE_LOG.setdefault(served_model, {"n": 0, "in_tok": 0, "out_tok": 0, "tot_tok": 0, "cost": 0.0})
+                        cur_u["n"] += 1
+                        cur_u["in_tok"] += in_t
+                        cur_u["out_tok"] += out_t
+                        cur_u["tot_tok"] += tot_t
+                        cur_u["cost"] += c_val
                 return {
                     "provider": name,
-                    "model": model,
+                    "model": served_model,
                     "reply": reply,
                     "reasoning": reasoning,
                     "elapsed": round(elapsed, 2),
@@ -2681,7 +2706,24 @@ HTML_PAGE = r"""<!doctype html>
           </tbody>
         </table>
       </div>
-      <p class="modal-note">
+      <div style="margin-top:16px;font-size:12px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--muted)">Meteran Saldo &amp; Token OpenRouter</div>
+      <div id="orMeterBox" class="set-card" style="margin-top:8px;font-size:12.5px;color:var(--muted)">Memuat data OpenRouter...</div>
+      <div class="table-wrap" style="margin-top:8px">
+        <table class="status-table">
+          <thead>
+            <tr>
+              <th>Model Aktual</th>
+              <th>Req</th>
+              <th>Token (In / Out)</th>
+              <th>Total / Biaya</th>
+            </tr>
+          </thead>
+          <tbody id="orUsageBody">
+            <tr><td colspan="4" style="color:var(--muted)">Belum ada pemakaian OpenRouter di sesi ini.</td></tr>
+          </tbody>
+        </table>
+      </div>
+            <p class="modal-note">
         Data latensi dan jumlah request dihitung di RAM selama server berjalan. Kuota Groq diambil otomatis dari header respons saat chat; kuota OpenRouter dicek langsung saat tombol <strong>Segarkan Kuota</strong> ditekan (sekaligus mereset cooldown sementara search API).
       </p>
     </div>
@@ -4381,7 +4423,33 @@ function renderStatusTable(d) {
       }).join("");
     }
   }
-  statusTableBody.innerHTML = d.providers.map(p => {
+  const orMeterBox = document.getElementById("orMeterBox");
+  const orUsageBody = document.getElementById("orUsageBody");
+  if (d.openrouter_usage && orMeterBox && orUsageBody) {
+    const m = d.openrouter_usage.meter || {};
+    if (!m.configured) {
+      orMeterBox.textContent = "OPENROUTER_API_KEY belum diset di ~/.bashrc.";
+    } else if (m.error) {
+      orMeterBox.textContent = `Gagal cek saldo OpenRouter: ${m.error}`;
+    } else {
+      const limTxt = m.limit !== null && m.limit !== undefined
+        ? ` · Sisa limit key: <b>$${Number(m.limit_remaining ?? (m.limit - m.usage)).toFixed(4)}</b> / $${Number(m.limit).toFixed(2)}`
+        : "";
+      orMeterBox.innerHTML =
+        `<div>Terpakai total key: <b>$${Number(m.usage || 0).toFixed(4)}</b>${limTxt}</div>` +
+        `<div style="font-size:11.5px;color:var(--muted);margin-top:3px">Harian: $${Number(m.usage_daily || 0).toFixed(4)} · Mingguan: $${Number(m.usage_weekly || 0).toFixed(4)} · Bulanan: $${Number(m.usage_monthly || 0).toFixed(4)}${m.is_free_tier ? " · Tier Gratis" : ""}</div>`;
+    }
+    const rows = d.openrouter_usage.models || [];
+    if (!rows.length) {
+      orUsageBody.innerHTML = `<tr><td colspan="4" style="color:var(--muted)">Belum ada pemakaian OpenRouter di sesi ini.</td></tr>`;
+    } else {
+      orUsageBody.innerHTML = rows.map(r => {
+        const costTxt = r.cost > 0 ? `$${r.cost.toFixed(5)}` : "Free / $0";
+        return `<tr><td><span class="model-tag">${esc(r.model)}</span></td><td>${r.n}x</td><td style="font-variant-numeric:tabular-nums">${r.in_tok.toLocaleString("id-ID")} / ${r.out_tok.toLocaleString("id-ID")}</td><td style="font-variant-numeric:tabular-nums">${r.tot_tok.toLocaleString("id-ID")} · <span style="color:var(--muted)">${costTxt}</span></td></tr>`;
+      }).join("");
+    }
+  }
+    statusTableBody.innerHTML = d.providers.map(p => {
     const badge = `<span class="badge ${p.active ? "ok" : "off"}">${p.active ? "AKTIF" : "KOSONG"}</span>`;
     const lat = p.n > 0 && p.avg !== null
       ? `${p.avg.toFixed(1)}s <span style="color:var(--muted);font-size:11.5px">(last ${p.last.toFixed(1)}s · ${p.n}x)</span>`
@@ -5436,6 +5504,66 @@ initApp();
 
 OR_MODELS_CACHE = {"ts": 0.0, "models": []}
 OR_MODEL_LATENCY = {}  # {model_id: float seconds (last measured)}
+OR_USAGE_LOG = {}      # {model_id: {"n": int, "in_tok": int, "out_tok": int, "tot_tok": int, "cost": float}}
+OR_KEY_CACHE = {"ts": 0.0, "data": None}
+_CALL_TLS = threading.local() if "threading" in globals() else None
+
+
+def _ensure_threading():
+    global _CALL_TLS
+    if _CALL_TLS is None:
+        import threading as _th
+        _CALL_TLS = _th.local()
+    return _CALL_TLS
+
+
+def fetch_or_key_meter(force: bool = False):
+    api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    if not api_key:
+        return {"configured": False, "error": "OPENROUTER_API_KEY belum diset"}
+    now = time.time()
+    if not force and OR_KEY_CACHE["data"] and (now - OR_KEY_CACHE["ts"] < 60):
+        return OR_KEY_CACHE["data"]
+    try:
+        req = urllib.request.Request(
+            "https://openrouter.ai/api/v1/key",
+            headers={"Authorization": f"Bearer {api_key}", "User-Agent": "AI-Hub-Lokal/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            raw = json.loads(resp.read().decode("utf-8", errors="replace"))
+        d = raw.get("data") or {}
+        out = {
+            "configured": True,
+            "usage": float(d.get("usage") or 0.0),
+            "usage_daily": float(d.get("usage_daily") or 0.0),
+            "usage_weekly": float(d.get("usage_weekly") or 0.0),
+            "usage_monthly": float(d.get("usage_monthly") or 0.0),
+            "limit": float(d["limit"]) if d.get("limit") is not None else None,
+            "limit_remaining": float(d["limit_remaining"]) if d.get("limit_remaining") is not None else None,
+            "is_free_tier": bool(d.get("is_free_tier", False)),
+            "error": "",
+        }
+        OR_KEY_CACHE["ts"] = now
+        OR_KEY_CACHE["data"] = out
+        return out
+    except Exception as e:
+        return {"configured": True, "error": str(e)[:120]}
+
+
+def build_or_usage_status(live: bool = False):
+    meter = fetch_or_key_meter(force=live)
+    rows = []
+    for mid, st in OR_USAGE_LOG.items():
+        rows.append({
+            "model": mid,
+            "n": st["n"],
+            "in_tok": st["in_tok"],
+            "out_tok": st["out_tok"],
+            "tot_tok": st["tot_tok"],
+            "cost": round(st["cost"], 6),
+        })
+    rows.sort(key=lambda r: (-r["tot_tok"], -r["n"], r["model"].lower()))
+    return {"meter": meter, "models": rows}
 
 
 def fetch_openrouter_models(force: bool = False):
