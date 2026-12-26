@@ -1059,6 +1059,34 @@ HTML_PAGE = r"""<!doctype html>
     opacity: .65;
   }
   .tab-close:hover { opacity: 1; color: var(--err); background: var(--err-soft); }
+  .side-nav-btn {
+    display: flex; align-items: center; gap: 9px; width: 100%;
+    background: transparent; color: var(--text); border: 1px solid transparent;
+    border-radius: 10px; padding: 8px 10px; margin-bottom: 6px;
+    font: inherit; font-size: 13px; cursor: pointer; text-align: left;
+    transition: background .2s cubic-bezier(.22,1,.36,1), border-color .2s cubic-bezier(.22,1,.36,1);
+  }
+  .side-nav-btn svg { width: 16px; height: 16px; flex-shrink: 0; color: var(--muted); }
+  @media (hover: hover) and (pointer: fine) {
+    .side-nav-btn:hover { background: var(--surface); border-color: var(--border); }
+    .side-nav-btn:hover svg { color: var(--accent); }
+  }
+  .col-filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .col-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+  .col-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 11px 12px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .col-card-head { display: flex; align-items: flex-start; gap: 8px; }
+  .col-card-title { font-size: 13px; font-weight: 600; color: var(--text); line-height: 1.3; word-break: break-word; }
+  .col-card-meta { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .col-preview {
+    background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+    padding: 7px 9px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px; line-height: 1.4; color: var(--muted);
+    max-height: 76px; overflow: hidden; white-space: pre-wrap; word-break: break-all;
+  }
+  .col-actions { display: flex; gap: 5px; flex-wrap: wrap; margin-top: auto; }
   .side-settings-btn {
     display: inline-flex; align-items: center; gap: 7px; width: 100%;
     background: transparent; color: var(--muted); border: 1px solid transparent;
@@ -1591,12 +1619,10 @@ HTML_PAGE = r"""<!doctype html>
 
     <button class="new-btn" id="newChat">＋ Percakapan baru</button>
 
-    <button class="status-btn" id="openStatus" title="Lihat tabel spesifikasi & penggunaan API">
-      <span class="status-left">
-        <span class="dot-ok" id="statusDot"></span>
-        <span>Status API</span>
-      </span>
-      <span class="status-pill" id="statusSummary">memuat...</span>
+    <button type="button" class="side-nav-btn" id="openCollectionBtn" title="Kumpulan kode & diagram hasil AI">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+      <span>Koleksi</span>
+      <span class="status-pill" id="collectionCount" style="margin-left:auto">0</span>
     </button>
 
     <div class="sec-label">Fokus Bidang</div>
@@ -1715,6 +1741,22 @@ HTML_PAGE = r"""<!doctype html>
     </footer>
   </main>
 
+  <div class="modal-backdrop" id="collectionModal" aria-hidden="true">
+    <div class="modal" style="width:min(760px,100%)" role="dialog" aria-labelledby="collectionModalTitle">
+      <div class="modal-head">
+        <h2 id="collectionModalTitle">Koleksi Output AI</h2>
+        <button class="mini-btn" id="closeCollectionBtn">Tutup</button>
+      </div>
+      <div class="col-filters" id="colFilters">
+        <button type="button" class="pill-btn active" data-col-filter="all">Semua</button>
+        <button type="button" class="pill-btn" data-col-filter="code">Kode</button>
+        <button type="button" class="pill-btn" data-col-filter="diagram">Diagram</button>
+      </div>
+      <div id="collectionBody"></div>
+      <p class="modal-note">Menampilkan kode &amp; diagram yang dihasilkan AI dari semua tab percakapan aktif (file yang kamu upload tidak ditampilkan).</p>
+    </div>
+  </div>
+
   <div class="modal-backdrop" id="settingsModal" aria-hidden="true">
     <div class="modal" style="width:min(560px,100%)" role="dialog" aria-labelledby="settingsModalTitle">
       <div class="modal-head">
@@ -1727,6 +1769,17 @@ HTML_PAGE = r"""<!doctype html>
 
       <!-- MENU UTAMA (Diurutkan dari dampak terbesar di atas ke data/output di bawah) -->
       <div class="set-view active" id="setViewHome">
+        <div class="set-group-label">Akun</div>
+        <button type="button" class="set-item" id="openStatusFromSettings">
+          <span class="set-item-ico"><span class="dot-ok" id="statusDot"></span></span>
+          <span class="set-item-body">
+            <span class="set-item-title">Status API</span>
+            <span class="set-item-sub">4 LLM + 2 Web Search (klik untuk detail lengkap)</span>
+          </span>
+          <span class="status-pill" id="statusSummary">memuat...</span>
+          <span class="set-item-chev">›</span>
+        </button>
+
         <div class="set-group-label">Kecerdasan Personal</div>
         <button type="button" class="set-item" data-go="setViewMemory">
           <span class="set-item-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
@@ -3220,8 +3273,12 @@ async function renderMermaidIn(container) {
 
 // Status API Modal
 function renderStatusTable(d) {
-  statusDot.className = d.active_count > 0 ? "dot-ok" : "dot-off";
-  statusSummary.textContent = `${d.active_count}/${d.total_count} aktif`;
+  const wsProvs = (d.web_search && Array.isArray(d.web_search.providers)) ? d.web_search.providers : [];
+  const wsActive = wsProvs.filter(p => p.active).length;
+  const totalApis = (d.total_count || 0) + wsProvs.length;
+  const activeApis = (d.active_count || 0) + wsActive;
+  if (statusDot) statusDot.className = activeApis > 0 ? "dot-ok" : "dot-off";
+  if (statusSummary) statusSummary.textContent = `${activeApis}/${totalApis} aktif`;
   if (d.web_search) {
     updateWebToggleUI(d.web_search);
     if (searchStatusBody) {
@@ -3263,7 +3320,8 @@ async function refreshStatus(live = false) {
     statusSummary.textContent = "offline";
   }
 }
-document.getElementById("openStatus").onclick = () => {
+document.getElementById("openStatusFromSettings").onclick = () => {
+  closeSettingsModal();
   statusModal.classList.add("open");
   statusModal.setAttribute("aria-hidden", "false");
   refreshStatus(false);
@@ -3661,6 +3719,135 @@ settingsModal.onclick = (e) => { if (e.target === settingsModal) closeSettingsMo
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && settingsModal.classList.contains("open")) closeSettingsModal();
 });
+const collectionModal = document.getElementById("collectionModal");
+const collectionBody = document.getElementById("collectionBody");
+const collectionCountEl = document.getElementById("collectionCount");
+let colFilter = "all";
+let colItemsCache = [];
+
+function collectAiArtifacts() {
+  const out = [];
+  const fenceRe = /```([a-zA-Z0-9_+-]*)\r?\n([\s\S]*?)```/g;
+  (sessions || []).forEach(sess => {
+    (sess.items || []).forEach(item => {
+      if (item.type !== "ai" || !item.reply) return;
+      fenceRe.lastIndex = 0;
+      let m;
+      while ((m = fenceRe.exec(item.reply)) !== null) {
+        const lang = (m[1] || "text").trim();
+        const code = m[2] || "";
+        const isMermaid = lang.toLowerCase() === "mermaid";
+        out.push({
+          kind: isMermaid ? "diagram" : "code",
+          lang,
+          code,
+          lines: code.split(/\r?\n/).length,
+          sessionId: sess.id,
+          sessionTitle: sess.title || "Percakapan",
+          provider: item.provider || "",
+        });
+      }
+    });
+  });
+  return out;
+}
+
+function updateCollectionBadge() {
+  if (!collectionCountEl) return;
+  const total = collectAiArtifacts().length;
+  collectionCountEl.textContent = String(total);
+}
+
+function renderCollection() {
+  colItemsCache = collectAiArtifacts();
+  updateCollectionBadge();
+  const filtered = colFilter === "all" ? colItemsCache : colItemsCache.filter(x => x.kind === colFilter);
+  if (!filtered.length) {
+    collectionBody.innerHTML = `<div style="font-size:13px;color:var(--muted);padding:18px 4px;text-align:center">Belum ada ${colFilter === "all" ? "kode atau diagram" : colFilter} yang dihasilkan AI di percakapan aktif.</div>`;
+    return;
+  }
+  collectionBody.innerHTML = `<div class="col-grid">` + filtered.map((x, idx) => {
+    const rawIdx = colItemsCache.indexOf(x);
+    const preview = esc(x.code.trim().slice(0, 220));
+    const title = x.kind === "diagram" ? "Diagram Mermaid" : `Kode · ${esc(x.lang)}`;
+    return `<div class="col-card">` +
+      `<div class="col-card-head"><div style="min-width:0"><div class="col-card-title">${title}</div><div class="col-card-meta">${x.lines} baris · ${esc(x.sessionTitle)}</div></div></div>` +
+      `<div class="col-preview">${preview}</div>` +
+      `<div class="col-actions">` +
+        `<button type="button" class="mini-btn" onclick="openColItem(${rawIdx})">Buka</button>` +
+        `<button type="button" class="mini-btn" onclick="copyColItem(${rawIdx}, this)">Salin</button>` +
+        `<button type="button" class="mini-btn" onclick="dlColItem(${rawIdx})">Download</button>` +
+        `<button type="button" class="mini-btn" onclick="jumpColSession('${esc(x.sessionId)}')">Ke chat</button>` +
+      `</div></div>`;
+  }).join("") + `</div>`;
+}
+
+window.openColItem = (rawIdx) => {
+  const x = colItemsCache[rawIdx]; if (!x) return;
+  const idx = codeStore.length;
+  codeStore.push({ lang: x.lang, code: x.code });
+  openViewer(idx, x.kind === "diagram");
+};
+window.copyColItem = async (rawIdx, btn) => {
+  const x = colItemsCache[rawIdx]; if (!x) return;
+  try {
+    await navigator.clipboard.writeText(x.code);
+    const old = btn.textContent; btn.textContent = "Tersalin";
+    setTimeout(() => btn.textContent = old, 1200);
+  } catch {}
+};
+window.dlColItem = (rawIdx) => {
+  const x = colItemsCache[rawIdx]; if (!x) return;
+  const idx = codeStore.length;
+  codeStore.push({ lang: x.lang, code: x.code });
+  dlCode(idx);
+};
+window.jumpColSession = (sid) => {
+  collectionModal.classList.remove("open");
+  collectionModal.setAttribute("aria-hidden", "true");
+  if (typeof switchSession === "function") switchSession(sid);
+};
+
+document.getElementById("openCollectionBtn").onclick = () => {
+  if (window.innerWidth <= 720) {
+    document.body.classList.remove("side-open");
+    const side = document.querySelector("aside"); if (side) side.classList.add("collapsed");
+  }
+  renderCollection();
+  collectionModal.classList.add("open");
+  collectionModal.setAttribute("aria-hidden", "false");
+};
+document.getElementById("closeCollectionBtn").onclick = () => {
+  collectionModal.classList.remove("open");
+  collectionModal.setAttribute("aria-hidden", "true");
+};
+collectionModal.onclick = (e) => {
+  if (e.target === collectionModal) {
+    collectionModal.classList.remove("open");
+    collectionModal.setAttribute("aria-hidden", "true");
+  }
+};
+document.querySelectorAll("[data-col-filter]").forEach(btn => {
+  btn.onclick = () => {
+    colFilter = btn.getAttribute("data-col-filter") || "all";
+    document.querySelectorAll("[data-col-filter]").forEach(b => b.classList.toggle("active", b === btn));
+    renderCollection();
+  };
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && collectionModal.classList.contains("open")) {
+    collectionModal.classList.remove("open");
+    collectionModal.setAttribute("aria-hidden", "true");
+  }
+});
+
+// Keep Koleksi badge updated when messages finish or tabs hydrate
+const _origRenderTabs = typeof renderTabs === "function" ? renderTabs : null;
+if (_origRenderTabs) {
+  renderTabs = function() { _origRenderTabs(); updateCollectionBadge(); };
+}
+setInterval(updateCollectionBadge, 2500);
+
 initApp();
 </script>
 </body>
