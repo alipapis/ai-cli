@@ -1155,7 +1155,7 @@ def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_
             continue
         models = list(prov["code_models"] if mode == "code" else prov["chat_models"])
         pick_or = (or_model or "").strip()
-        if name == "OpenRouter" and pick_or:
+        if name == route and pick_or:
             models = [pick_or] + [m for m in models if m != pick_or]
         for model in models:
             try:
@@ -2241,9 +2241,11 @@ HTML_PAGE = r"""<!doctype html>
   }
   .mode-chip .chip-x:hover { opacity: 1; }
   .active-chip-bar .web-range-wrap,
-  .active-chip-bar .or-model-wrap { display: none; }
+  .active-chip-bar .or-model-wrap,
+  .active-chip-bar .prov-model-wrap { display: none; }
   .active-chip-bar .web-range-wrap.show,
-  .active-chip-bar .or-model-wrap.show { display: inline-flex; }
+  .active-chip-bar .or-model-wrap.show,
+  .active-chip-bar .prov-model-wrap.show { display: inline-flex; }
   .active-chip-bar .dd-btn {
     padding: 3px 9px; font-size: 12px; border-radius: 999px;
     background: var(--surface); border: 1px solid var(--border);
@@ -2707,6 +2709,14 @@ HTML_PAGE = r"""<!doctype html>
               </div>
               <input type="text" class="dd-search" id="orModelSearch" placeholder="Cari model (cth: gemma, claude, gpt)..." autocomplete="off">
               <div class="dd-list" id="orModelList" role="listbox"></div>
+            </div>
+          </div>
+          <div class="dd-wrap prov-model-wrap" id="provModelWrap">
+            <button type="button" class="dd-btn" id="provModelBtn" aria-haspopup="listbox" aria-expanded="false" title="Pilih model manual untuk provider ini">
+              <span id="provModelLabel">Auto Model</span><span class="dd-caret">▾</span>
+            </button>
+            <div class="dd-menu" id="provModelMenu" role="listbox" aria-label="Pilih model provider" style="min-width:248px">
+              <div class="dd-list" id="provModelList"></div>
             </div>
           </div>
         </div>
@@ -3311,6 +3321,7 @@ function updateOrModelUI() {
   if (orModelBtn) orModelBtn.title = `Model OpenRouter: ${selectedOrModel}`;
   if (!show) closeOrModelMenu();
   else ensureOrModels();
+  if (typeof updateProvModelUI === "function") updateProvModelUI();
 }
 if (orModelBtn && orModelMenu) {
   orModelBtn.onclick = (e) => {
@@ -5288,7 +5299,7 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
         search_query: searchQuery || "",
         web_range: selectedWebRange.id,
         project: getSessionProject(session),
-        or_model: routeUsed === "OpenRouter" ? selectedOrModel : "",
+        or_model: routeUsed === "OpenRouter" ? selectedOrModel : (selectedProvModels[routeUsed] || ""),
         max_steps: agentConfig.maxSteps,
         agent_instructions: agentConfig.instructions,
       }),
@@ -6184,6 +6195,75 @@ initApp();
   };
   if (typeof syncModeChips === "function") syncModeChips();
 })();
+
+const PROV_MODELS_DEFAULT = {
+  Groq: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"],
+  Gemini: ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
+  Zai: ["glm-4.7-flash", "glm-4.5-flash"],
+  NVIDIA: ["nvidia/nemotron-3.5-super-vl-120b-a12b", "nvidia/nemotron-3.5-lightning-30b-a3b"],
+};
+let selectedProvModels = {};
+const provModelWrap = document.getElementById("provModelWrap");
+const provModelBtn = document.getElementById("provModelBtn");
+const provModelMenu = document.getElementById("provModelMenu");
+const provModelList = document.getElementById("provModelList");
+const provModelLabel = document.getElementById("provModelLabel");
+function shortProvModel(id) {
+  if (!id) return "Auto Model";
+  const tail = String(id).split("/").pop();
+  return tail.length > 22 ? tail.slice(0, 21) + "…" : tail;
+}
+function closeProvModelMenu() {
+  if (!provModelMenu || !provModelBtn) return;
+  provModelMenu.classList.remove("open");
+  provModelBtn.setAttribute("aria-expanded", "false");
+}
+function renderProvModelList(provName) {
+  if (!provModelList) return;
+  const models = PROV_MODELS_DEFAULT[provName] || [];
+  const cur = selectedProvModels[provName] || "";
+  let html = `<button type="button" class="dd-item${!cur ? " active" : ""}" data-pmid="">` +
+    `<span style="flex:1">Auto (urutan default)</span><span class="dd-tag">Default</span></button>`;
+  html += models.map(m =>
+    `<button type="button" class="dd-item${cur === m ? " active" : ""}" data-pmid="${esc(m)}" title="${esc(m)}">` +
+    `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0">${esc(shortProvModel(m))}</span></button>`
+  ).join("");
+  provModelList.innerHTML = html;
+  provModelList.querySelectorAll(".dd-item").forEach(btn => {
+    btn.onclick = () => {
+      selectedProvModels[provName] = btn.dataset.pmid || "";
+      updateProvModelUI();
+      closeProvModelMenu();
+    };
+  });
+}
+function updateProvModelUI() {
+  if (!provModelWrap || !provModelLabel || !routeSel) return;
+  const r = routeSel.value;
+  const show = Boolean(PROV_MODELS_DEFAULT[r]);
+  provModelWrap.classList.toggle("show", show);
+  if (!show) { closeProvModelMenu(); return; }
+  const cur = selectedProvModels[r] || "";
+  provModelLabel.textContent = cur ? shortProvModel(cur) : "Auto Model";
+  if (provModelBtn) provModelBtn.title = cur ? `Model ${r}: ${cur}` : `Model ${r}: otomatis (fallback aktif)`;
+  renderProvModelList(r);
+}
+if (provModelBtn && provModelMenu) {
+  provModelBtn.onclick = (e) => {
+    e.stopPropagation();
+    const willOpen = !provModelMenu.classList.contains("open");
+    if (typeof closeWebRangeMenu === "function") closeWebRangeMenu();
+    if (typeof closeRouteMenu === "function") closeRouteMenu();
+    if (typeof closeOrModelMenu === "function") closeOrModelMenu();
+    provModelMenu.classList.toggle("open", willOpen);
+    provModelBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    if (willOpen) renderProvModelList(routeSel.value);
+  };
+  document.addEventListener("pointerdown", (e) => {
+    if (provModelMenu.classList.contains("open") && !provModelWrap.contains(e.target)) closeProvModelMenu();
+  });
+}
+updateProvModelUI();
 </script>
 </body>
 </html>
