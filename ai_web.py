@@ -119,6 +119,7 @@ SESSION_STORE = {
         "instructionsEnabled": True,
         "instructions": [],
     },
+    "skills": None,
 }
 
 
@@ -1087,6 +1088,29 @@ HTML_PAGE = r"""<!doctype html>
     max-height: 76px; overflow: hidden; white-space: pre-wrap; word-break: break-all;
   }
   .col-actions { display: flex; gap: 5px; flex-wrap: wrap; margin-top: auto; }
+  .slash-pop {
+    display: none; position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: 25;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+    padding: 6px; box-shadow: 0 12px 28px rgba(0,0,0,.22); max-height: 220px; overflow-y: auto;
+  }
+  .slash-pop.open { display: block; animation: modalIn .16s cubic-bezier(.22,1,.36,1); }
+  .slash-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%;
+    background: transparent; border: none; color: var(--text); font: inherit; font-size: 12.5px;
+    padding: 8px 10px; border-radius: 9px; cursor: pointer; text-align: left;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .slash-item:hover { background: var(--bg); }
+  }
+  .slash-cmd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--accent); font-weight: 600; }
+  .skill-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 11px 13px; margin-bottom: 9px;
+  }
+  .skill-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .skill-badges { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 5px; }
+  .skill-preview { font-size: 12px; color: var(--muted); margin-top: 6px; line-height: 1.4; white-space: pre-wrap; max-height: 60px; overflow: hidden; }
+  .composer-wrap { position: relative; }
   .side-settings-btn {
     display: inline-flex; align-items: center; gap: 7px; width: 100%;
     background: transparent; color: var(--muted); border: 1px solid transparent;
@@ -1616,6 +1640,12 @@ HTML_PAGE = r"""<!doctype html>
       <span class="status-pill" id="collectionCount" style="margin-left:auto">0</span>
     </button>
 
+    <button type="button" class="side-nav-btn" id="openSkillsBtn" title="Skills & perintah berulang (/nama-skill)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+      <span>Skills</span>
+      <span class="status-pill" id="skillsCount" style="margin-left:auto">2</span>
+    </button>
+
     <div class="sec-label">Fokus Bidang</div>
     <input id="focusInput" class="focus-input" placeholder="cth: ekonomi + matematika">
     <div class="focus-pills">
@@ -1675,6 +1705,7 @@ HTML_PAGE = r"""<!doctype html>
 
     <footer>
       <div class="composer-wrap">
+        <div id="slashPop" class="slash-pop" role="listbox" aria-label="Pilih skill"></div>
         <div id="fileTray" class="file-tray"></div>
         <div class="composer">
           <input type="file" id="fileInput" multiple hidden>
@@ -1711,6 +1742,44 @@ HTML_PAGE = r"""<!doctype html>
       </div>
     </footer>
   </main>
+
+  <div class="modal-backdrop" id="skillsModal" aria-hidden="true">
+    <div class="modal" style="width:min(680px,100%)" role="dialog" aria-labelledby="skillsModalTitle">
+      <div class="modal-head">
+        <h2 id="skillsModalTitle">Skills &amp; Perintah Berulang</h2>
+        <button class="mini-btn" id="closeSkillsBtn">Tutup</button>
+      </div>
+      <div class="set-card" style="margin-bottom:12px">
+        <div class="set-card-title" id="skillFormTitle">+ Tambah Skill Baru</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-top:8px">
+          <input id="skCmd" class="focus-input" style="margin:0" placeholder="perintah (cth: riset-mingguan)">
+          <input id="skName" class="focus-input" style="margin:0" placeholder="Nama tampilan">
+          <input id="skFocus" class="focus-input" style="margin:0" placeholder="Fokus (cth: auto / ekonomi)">
+          <select id="skRoute" class="route" style="margin:0;border-radius:10px;padding:7px 9px">
+            <option value="">Route: ikut saat ini</option>
+            <option value="chat">Auto (Cepat)</option>
+            <option value="code">Code (Kualitas)</option>
+            <option value="Gemini">Gemini</option>
+            <option value="Groq">Groq</option>
+            <option value="Zai">Z.ai</option>
+            <option value="OpenRouter">OpenRouter</option>
+          </select>
+        </div>
+        <textarea id="skPrompt" class="set-textarea" placeholder="Template prompt... gunakan {{input}} untuk teks tambahan setelah /perintah."></textarea>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap">
+          <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--text);cursor:pointer">
+            <input type="checkbox" id="skUseWeb"> Aktifkan pencarian Web otomatis
+          </label>
+          <div style="display:flex;gap:6px">
+            <button type="button" class="mini-btn" id="skCancelEditBtn" style="display:none">Batal edit</button>
+            <button type="button" class="btn-primary" style="padding:6px 14px;font-size:12.5px" id="skSaveBtn">Simpan Skill</button>
+          </div>
+        </div>
+      </div>
+      <div id="skillsListWrap"></div>
+      <p class="modal-note">Ketik <code>/</code> di kotak pesan untuk memilih skill cepat, atau langsung ketik <code>/perintah topik kamu</code>. Skill ikut tersimpan di cadangan <strong>Impor &amp; Ekspor Ingatan</strong>.</p>
+    </div>
+  </div>
 
   <div class="modal-backdrop" id="collectionModal" aria-hidden="true">
     <div class="modal" style="width:min(760px,100%)" role="dialog" aria-labelledby="collectionModalTitle">
@@ -2084,6 +2153,26 @@ const DEFAULT_LIMITS = { textMb: 2, binMb: 20 };
 let uploadLimits = { ...DEFAULT_LIMITS };
 let personalState = { memoryEnabled: true, memories: [], instructionsEnabled: true, instructions: [] };
 let serverBaseSystem = "";
+const DEFAULT_SKILLS = [
+  {
+    cmd: "ringkas-berita",
+    name: "Ringkas Berita Terkini",
+    focus: "ekonomi + geopolitik",
+    route: "chat",
+    useWeb: true,
+    prompt: "Carikan dan rangkum berita terbaru paling kredibel hari ini mengenai: {{input}}. Pisahkan sumber primer/resmi dan media mainstream, sebutkan tanggal terbitnya, dan tulis dalam poin ringkas."
+  },
+  {
+    cmd: "review-kode",
+    name: "Review Kode",
+    focus: "pemrograman",
+    route: "code",
+    useWeb: false,
+    prompt: "Periksa kode/lampiran berikut untuk mencari bug, celah logika, atau potensi performa. Berikan perbaikan hanya pada bagian yang bermasalah beserta alasan singkatnya. {{input}}"
+  }
+];
+let skillsState = DEFAULT_SKILLS.map(s => ({ ...s }));
+let editingSkillIdx = -1;
 function getMaxTextBytes() { return Math.round((uploadLimits.textMb || 2) * 1024 * 1024); }
 function getMaxBinBytes() { return Math.round((uploadLimits.binMb || 20) * 1024 * 1024); }
 const themeToggle = document.getElementById("themeToggle");
@@ -2154,7 +2243,7 @@ function serializeState() {
       return it;
     }),
   }));
-  return { sessions: cleanSessions, activeId, sessionSeq, theme: currentTheme, uploadLimits, personal: personalState };
+  return { sessions: cleanSessions, activeId, sessionSeq, theme: currentTheme, uploadLimits, personal: personalState, skills: skillsState };
 }
 
 let _saveTimer = null;
@@ -2189,6 +2278,16 @@ function hydrateState(st) {
       instructionsEnabled: st.personal.instructionsEnabled !== false,
       instructions: Array.isArray(st.personal.instructions) ? st.personal.instructions.filter(x => typeof x === "string" && x.trim()) : [],
     };
+  }
+  if (Array.isArray(st.skills)) {
+    skillsState = st.skills.filter(s => s && s.cmd && s.prompt).map(s => ({
+      cmd: String(s.cmd).toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32),
+      name: String(s.name || s.cmd).slice(0, 60),
+      focus: String(s.focus || "").slice(0, 120),
+      route: String(s.route || "").slice(0, 24),
+      useWeb: !!s.useWeb,
+      prompt: String(s.prompt).slice(0, 4000),
+    }));
   }
   if (st.theme === "light" || st.theme === "dark") {
     currentTheme = st.theme;
@@ -3359,6 +3458,22 @@ async function send() {
 
   let displayMsg = rawText || (attachments.length === 1 ? `Analisis file: ${attachments[0].name}` : `Analisis ${attachments.length} file`);
   let sendContent = rawText || "Analisis semua lampiran ini dengan ringkas dan jelas.";
+  if (rawText.startsWith("/")) {
+    const spIdx = rawText.indexOf(" ");
+    const cmdKey = (spIdx === -1 ? rawText.slice(1) : rawText.slice(1, spIdx)).toLowerCase();
+    const argText = spIdx === -1 ? "" : rawText.slice(spIdx + 1).trim();
+    const sk = skillsState.find(x => x.cmd === cmdKey);
+    if (sk) {
+      if (sk.focus) setFocus(sk.focus, false);
+      if (sk.route && Array.from(routeSel.options).some(o => o.value === sk.route)) routeSel.value = sk.route;
+      if (sk.useWeb && webAvailable) { webEnabled = true; updateWebToggleUI(null); }
+      sendContent = sk.prompt.includes("{{input}}")
+        ? sk.prompt.replace(/\{\{input\}\}/g, argText || "(gunakan konteks lampiran / pertanyaan umum)")
+        : (argText ? `${sk.prompt}\n\n${argText}` : sk.prompt);
+      displayMsg = `[Skill /${sk.cmd}]${argText ? " " + argText : ""}`;
+    }
+  }
+  const _spEl = document.getElementById("slashPop"); if (_spEl) _spEl.classList.remove("open");
   const sendAtts = [];
   if (attachments.length) {
     const badges = attachments.map(a => `[${a.name}]`).join(" ");
@@ -3625,6 +3740,7 @@ document.getElementById("doExportBtn").onclick = () => {
     exportedAt: new Date().toISOString(),
     personal: personalState,
     uploadLimits,
+    skills: skillsState,
   };
   if (includeChats) {
     payload.sessions = serializeState().sessions;
@@ -3666,6 +3782,17 @@ importFileInput.onchange = async () => {
       const bMb = Number(data.uploadLimits.binMb);
       if (Number.isFinite(tMb) && tMb >= 0.5 && tMb <= 50) uploadLimits.textMb = tMb;
       if (Number.isFinite(bMb) && bMb >= 1 && bMb <= 100) uploadLimits.binMb = bMb;
+    }
+    if (Array.isArray(data.skills)) {
+      const sIn = data.skills.filter(s => s && s.cmd && s.prompt);
+      if (mode === "replace") {
+        skillsState = sIn;
+      } else {
+        const byCmd = new Map(skillsState.map(s => [s.cmd, s]));
+        sIn.forEach(s => byCmd.set(String(s.cmd).toLowerCase(), s));
+        skillsState = Array.from(byCmd.values());
+      }
+      if (typeof updateSkillsBadge === "function") updateSkillsBadge();
     }
     if (Array.isArray(data.sessions) && data.sessions.length) {
       if (mode === "replace") {
@@ -3819,6 +3946,151 @@ if (_origRenderTabs) {
 }
 setInterval(updateCollectionBadge, 2500);
 
+const skillsModal = document.getElementById("skillsModal");
+const skillsListWrap = document.getElementById("skillsListWrap");
+const skillsCountEl = document.getElementById("skillsCount");
+const slashPop = document.getElementById("slashPop");
+const skCmdEl = document.getElementById("skCmd");
+const skNameEl = document.getElementById("skName");
+const skFocusEl = document.getElementById("skFocus");
+const skRouteEl = document.getElementById("skRoute");
+const skPromptEl = document.getElementById("skPrompt");
+const skUseWebEl = document.getElementById("skUseWeb");
+const skillFormTitle = document.getElementById("skillFormTitle");
+const skCancelEditBtn = document.getElementById("skCancelEditBtn");
+
+function updateSkillsBadge() {
+  if (skillsCountEl) skillsCountEl.textContent = String(skillsState.length);
+}
+function resetSkillForm() {
+  editingSkillIdx = -1;
+  skillFormTitle.textContent = "+ Tambah Skill Baru";
+  skCancelEditBtn.style.display = "none";
+  skCmdEl.value = ""; skNameEl.value = ""; skFocusEl.value = ""; skRouteEl.value = ""; skPromptEl.value = ""; skUseWebEl.checked = false;
+}
+function renderSkillsList() {
+  updateSkillsBadge();
+  if (!skillsState.length) {
+    skillsListWrap.innerHTML = `<div style="font-size:12.5px;color:var(--muted);padding:10px 2px">Belum ada skill tersimpan.</div>`;
+    return;
+  }
+  skillsListWrap.innerHTML = skillsState.map((s, idx) => {
+    const badges = [
+      s.focus ? `<span class="status-pill">Fokus: ${esc(s.focus)}</span>` : "",
+      s.route ? `<span class="status-pill">${esc(s.route)}</span>` : "",
+      s.useWeb ? `<span class="badge ok">Web</span>` : "",
+    ].join("");
+    return `<div class="skill-card">` +
+      `<div class="skill-head"><div><span class="slash-cmd">/${esc(s.cmd)}</span> · <strong>${esc(s.name)}</strong></div>` +
+      `<div style="display:flex;gap:5px">` +
+        `<button type="button" class="btn-primary" style="padding:4px 10px;font-size:11.5px" onclick="runSkill(${idx})">Pakai</button>` +
+        `<button type="button" class="mini-btn" onclick="editSkill(${idx})">Edit</button>` +
+        `<button type="button" class="mini-btn" onclick="deleteSkill(${idx})">Hapus</button>` +
+      `</div></div>` +
+      (badges ? `<div class="skill-badges">${badges}</div>` : "") +
+      `<div class="skill-preview">${esc(s.prompt)}</div>` +
+    `</div>`;
+  }).join("");
+}
+window.runSkill = (idx) => {
+  const s = skillsState[idx]; if (!s) return;
+  skillsModal.classList.remove("open");
+  skillsModal.setAttribute("aria-hidden", "true");
+  inputEl.value = `/${s.cmd} `;
+  inputEl.focus();
+  inputEl.dispatchEvent(new Event("input"));
+};
+window.editSkill = (idx) => {
+  const s = skillsState[idx]; if (!s) return;
+  editingSkillIdx = idx;
+  skillFormTitle.textContent = `Edit Skill /${s.cmd}`;
+  skCancelEditBtn.style.display = "inline-flex";
+  skCmdEl.value = s.cmd; skNameEl.value = s.name; skFocusEl.value = s.focus; skRouteEl.value = s.route; skPromptEl.value = s.prompt; skUseWebEl.checked = !!s.useWeb;
+  skCmdEl.focus();
+};
+window.deleteSkill = (idx) => {
+  const s = skillsState[idx]; if (!s) return;
+  if (!confirm(`Hapus skill /${s.cmd}?`)) return;
+  skillsState.splice(idx, 1);
+  if (editingSkillIdx === idx) resetSkillForm();
+  persistState(); renderSkillsList();
+};
+document.getElementById("skSaveBtn").onclick = () => {
+  const cmd = skCmdEl.value.trim().toLowerCase().replace(/^\/+/, "").replace(/[^a-z0-9_-]/g, "").slice(0, 32);
+  const prompt = skPromptEl.value.trim();
+  if (!cmd || !prompt) { alert("Isi nama perintah dan template prompt terlebih dahulu."); return; }
+  const item = {
+    cmd,
+    name: skNameEl.value.trim() || cmd,
+    focus: skFocusEl.value.trim(),
+    route: skRouteEl.value,
+    useWeb: skUseWebEl.checked,
+    prompt,
+  };
+  if (editingSkillIdx >= 0) {
+    skillsState[editingSkillIdx] = item;
+  } else {
+    const exist = skillsState.findIndex(x => x.cmd === cmd);
+    if (exist >= 0) skillsState[exist] = item; else skillsState.push(item);
+  }
+  resetSkillForm(); persistState(); renderSkillsList();
+};
+skCancelEditBtn.onclick = resetSkillForm;
+document.getElementById("openSkillsBtn").onclick = () => {
+  if (window.innerWidth <= 720) {
+    document.body.classList.remove("side-open");
+    const side = document.querySelector("aside"); if (side) side.classList.add("collapsed");
+  }
+  renderSkillsList();
+  skillsModal.classList.add("open");
+  skillsModal.setAttribute("aria-hidden", "false");
+};
+document.getElementById("closeSkillsBtn").onclick = () => {
+  skillsModal.classList.remove("open");
+  skillsModal.setAttribute("aria-hidden", "true");
+};
+skillsModal.onclick = (e) => {
+  if (e.target === skillsModal) {
+    skillsModal.classList.remove("open");
+    skillsModal.setAttribute("aria-hidden", "true");
+  }
+};
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    slashPop.classList.remove("open");
+    if (skillsModal.classList.contains("open")) {
+      skillsModal.classList.remove("open");
+      skillsModal.setAttribute("aria-hidden", "true");
+    }
+  }
+});
+
+// Slash command autocomplete popover
+inputEl.addEventListener("input", () => {
+  const val = inputEl.value;
+  if (val.startsWith("/") && !val.includes(" ") && skillsState.length) {
+    const q = val.slice(1).toLowerCase();
+    const matches = skillsState.filter(s => s.cmd.includes(q) || s.name.toLowerCase().includes(q));
+    if (matches.length) {
+      slashPop.innerHTML = matches.map(s =>
+        `<button type="button" class="slash-item" onclick="pickSlash('${esc(s.cmd)}')">` +
+        `<span><span class="slash-cmd">/${esc(s.cmd)}</span> · ${esc(s.name)}</span>` +
+        `<span style="font-size:11px;color:var(--muted)">${s.useWeb ? "Web" : (s.route || "Auto")}</span>` +
+        `</button>`
+      ).join("");
+      slashPop.classList.add("open");
+      return;
+    }
+  }
+  slashPop.classList.remove("open");
+});
+window.pickSlash = (cmd) => {
+  inputEl.value = `/${cmd} `;
+  slashPop.classList.remove("open");
+  inputEl.focus();
+};
+
+updateSkillsBadge();
 initApp();
 </script>
 </body>
@@ -3884,6 +4156,25 @@ class Handler(BaseHTTPRequestHandler):
                         "instructionsEnabled": bool(pers.get("instructionsEnabled", True)),
                         "instructions": [str(x).strip()[:2000] for x in insts if str(x).strip()][:50],
                     }
+                sks = body.get("skills")
+                if isinstance(sks, list):
+                    clean_sk = []
+                    for s in sks[:50]:
+                        if not isinstance(s, dict):
+                            continue
+                        cmd = re.sub(r"[^a-z0-9_-]", "", str(s.get("cmd", "")).lower().lstrip("/"))[:32]
+                        tpl = str(s.get("prompt", "")).strip()[:4000]
+                        if not cmd or not tpl:
+                            continue
+                        clean_sk.append({
+                            "cmd": cmd,
+                            "name": str(s.get("name") or cmd).strip()[:60],
+                            "focus": str(s.get("focus") or "").strip()[:120],
+                            "route": str(s.get("route") or "").strip()[:24],
+                            "useWeb": bool(s.get("useWeb", False)),
+                            "prompt": tpl,
+                        })
+                    SESSION_STORE["skills"] = clean_sk
                 self._send_json(200, {"ok": True})
             except Exception as e:
                 self._send_json(400, {"error": str(e)})
