@@ -818,6 +818,169 @@ def call_gemini_native(prov: dict, model: str, api_key: str, messages: list, att
     return "".join(texts).strip(), "\n".join(thoughts).strip(), elapsed
 
 
+_ASSET_MAP = [
+    (r"\b(btc|bitcoin)\b", "bitcoin", "BTC-USD", "BTC"),
+    (r"\b(eth|ethereum)\b", "ethereum", "ETH-USD", "ETH"),
+    (r"\b(sol|solana)\b", "solana", "SOL-USD", "SOL"),
+    (r"\b(bnb|binance coin)\b", "binancecoin", "BNB-USD", "BNB"),
+    (r"\b(xrp|ripple)\b", "ripple", "XRP-USD", "XRP"),
+    (r"\b(ada|cardano)\b", "cardano", "ADA-USD", "ADA"),
+    (r"\b(doge|dogecoin)\b", "dogecoin", "DOGE-USD", "DOGE"),
+    (r"\b(avax|avalanche)\b", "avalanche-2", "AVAX-USD", "AVAX"),
+    (r"\b(link|chainlink)\b", "chainlink", "LINK-USD", "LINK"),
+    (r"\b(ton|toncoin)\b", "the-open-network", "TON11419-USD", "TON"),
+    (r"\b(gold|emas|xau)\b", None, "GC=F", "GOLD"),
+    (r"\b(silver|perak|xag)\b", None, "SI=F", "SILVER"),
+    (r"\b(s&p\s*500|sp500|spx)\b", None, "^GSPC", "S&P 500"),
+    (r"\b(nasdaq|ndx)\b", None, "^IXIC", "NASDAQ"),
+    (r"\b(dxy|dollar index)\b", None, "DX-Y.NYB", "DXY"),
+    (r"\b(ihsg|jkse)\b", None, "^JKSE", "IHSG"),
+]
+
+
+def _detect_market_asset(query: str):
+    q = (query or "").lower()
+    for pat, cg_id, yf_sym, label in _ASSET_MAP:
+        if re.search(pat, q, re.I):
+            return {"cg_id": cg_id, "yf_sym": yf_sym, "label": label}
+    m_jk = re.search(r"\b([a-z]{4}\.jk)\b", q, re.I)
+    if m_jk:
+        sym = m_jk.group(1).upper()
+        return {"cg_id": None, "yf_sym": sym, "label": sym}
+    return None
+
+
+def _cmp_sym(pct: float, tol: float = 2.0):
+    if pct > tol:
+        return ">"
+    if pct < -tol:
+        return "<"
+    return "≈"
+
+
+def _fmt_compact_usd(v: float, is_price: bool = False):
+    if v is None:
+        return "-"
+    av = abs(v)
+    if is_price:
+        if av >= 1000:
+            return f"${v:,.2f}"
+        if av >= 1:
+            return f"${v:,.3f}"
+        return f"${v:.5f}"
+    if av >= 1e12:
+        return f"${v/1e12:.2f}T"
+    if av >= 1e9:
+        return f"${v/1e9:.2f}B"
+    if av >= 1e6:
+        return f"${v/1e6:.2f}M"
+    if av >= 1e3:
+        return f"${v/1e3:.1f}K"
+    return f"{v:,.0f}"
+
+
+def _fetch_coingecko_2pt(cg_id: str, start_d: datetime.date, end_d: datetime.date):
+    t1 = int(datetime.datetime(start_d.year, start_d.month, start_d.day, 0, 0, tzinfo=datetime.timezone.utc).timestamp())
+    t2 = int(datetime.datetime(end_d.year, end_d.month, end_d.day, 23, 59, tzinfo=datetime.timezone.utc).timestamp())
+    url = f"https://api.coingecko.com/api/v3/coins/{urllib.parse.quote(cg_id)}/market_chart/range?vs_currency=usd&from={t1}&to={t2}"
+    req = urllib.request.Request(url, headers={"User-Agent": "AI-Hub-Lokal/1.0", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    prices = data.get("prices") or []
+    vols = data.get("total_volumes") or []
+    if len(prices) < 2 or len(vols) < 2:
+        return None
+    sp, ep = float(prices[0][1]), float(prices[-1][1])
+    sv, ev = float(vols[0][1]), float(vols[-1][1])
+    sd_lbl = datetime.datetime.fromtimestamp(prices[0][0] / 1000.0, tz=datetime.timezone.utc).strftime("%Y-%m-%d")
+    ed_lbl = datetime.datetime.fromtimestamp(prices[-1][0] / 1000.0, tz=datetime.timezone.utc).strftime("%Y-%m-%d")
+    return {"source": "CoinGecko Global (agregat exchange)", "start_date": sd_lbl, "end_date": ed_lbl, "sp": sp, "ep": ep, "sv": sv, "ev": ev, "currency": "USD"}
+
+
+def _fetch_yahoo_2pt(yf_sym: str, start_d: datetime.date, end_d: datetime.date):
+    t1 = int(datetime.datetime(start_d.year, start_d.month, start_d.day, 0, 0, tzinfo=datetime.timezone.utc).timestamp()) - 86400 * 3
+    t2 = int(datetime.datetime(end_d.year, end_d.month, end_d.day, 23, 59, tzinfo=datetime.timezone.utc).timestamp()) + 86400
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(yf_sym)}?period1={t1}&period2={t2}&interval=1d"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 AI-Hub-Lokal/1.0", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    res = ((data.get("chart") or {}).get("result") or [None])[0]
+    if not res:
+        return None
+    ts_list = res.get("timestamp") or []
+    quote = ((res.get("indicators") or {}).get("quote") or [{}])[0]
+    closes = quote.get("close") or []
+    vols = quote.get("volume") or []
+    pts = []
+    for t, c, v in zip(ts_list, closes, vols):
+        if c is not None:
+            pts.append((t, float(c), float(v or 0.0)))
+    if len(pts) < 2:
+        return None
+    start_ts = int(datetime.datetime(start_d.year, start_d.month, start_d.day, 0, 0, tzinfo=datetime.timezone.utc).timestamp())
+    first_pt = min(pts, key=lambda x: abs(x[0] - start_ts))
+    last_pt = pts[-1]
+    if first_pt[0] == last_pt[0]:
+        first_pt = pts[0]
+    sd_lbl = datetime.datetime.fromtimestamp(first_pt[0], tz=datetime.timezone.utc).strftime("%Y-%m-%d")
+    ed_lbl = datetime.datetime.fromtimestamp(last_pt[0], tz=datetime.timezone.utc).strftime("%Y-%m-%d")
+    curr = ((res.get("meta") or {}).get("currency") or "USD").upper()
+    return {"source": "Yahoo Finance", "start_date": sd_lbl, "end_date": ed_lbl, "sp": first_pt[1], "ep": last_pt[1], "sv": first_pt[2], "ev": last_pt[2], "currency": curr}
+
+
+def fetch_liquidity_compare(query: str, web_range: str = ""):
+    asset = _detect_market_asset(query)
+    if not asset:
+        return None
+    rng = _resolve_web_range(web_range)
+    end_d = datetime.date.fromisoformat(rng["end_date"]) if rng else datetime.date.today()
+    start_d = datetime.date.fromisoformat(rng["start_date"]) if rng else (end_d - datetime.timedelta(days=7))
+    if (end_d - start_d).days < 1:
+        start_d = end_d - datetime.timedelta(days=1)
+    rng_label = rng["label"] if rng else "1 minggu"
+    raw = None
+    if asset.get("cg_id"):
+        try:
+            raw = _fetch_coingecko_2pt(asset["cg_id"], start_d, end_d)
+        except Exception:
+            raw = None
+    if not raw and asset.get("yf_sym"):
+        try:
+            raw = _fetch_yahoo_2pt(asset["yf_sym"], start_d, end_d)
+        except Exception:
+            raw = None
+    if not raw:
+        return None
+    sp, ep, sv, ev = raw["sp"], raw["ep"], raw["sv"], raw["ev"]
+    p_pct = ((ep - sp) / sp * 100.0) if sp > 0 else 0.0
+    v_pct = ((ev - sv) / sv * 100.0) if sv > 0 else 0.0
+    p_sym = _cmp_sym(p_pct, 2.0)
+    v_sym = _cmp_sym(v_pct, 2.0)
+    curr = raw.get("currency", "USD")
+    is_usd = curr == "USD"
+    return {
+        "asset": asset["label"],
+        "source": raw["source"],
+        "range_label": rng_label,
+        "start_date": raw["start_date"],
+        "end_date": raw["end_date"],
+        "currency": curr,
+        "start_price": sp,
+        "end_price": ep,
+        "start_price_fmt": _fmt_compact_usd(sp, True) if is_usd else f"{sp:,.2f} {curr}",
+        "end_price_fmt": _fmt_compact_usd(ep, True) if is_usd else f"{ep:,.2f} {curr}",
+        "price_pct": round(p_pct, 2),
+        "price_sym": p_sym,
+        "start_vol": sv,
+        "end_vol": ev,
+        "start_vol_fmt": _fmt_compact_usd(sv, False) if is_usd else f"{sv:,.0f}",
+        "end_vol_fmt": _fmt_compact_usd(ev, False) if is_usd else f"{ev:,.0f}",
+        "vol_pct": round(v_pct, 2),
+        "vol_sym": v_sym,
+        "has_vol": (sv > 0 or ev > 0),
+    }
+
+
 def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_web: bool = False, personal=None, search_query: str = "", web_range: str = ""):
     att_list = _norm_attachments(attachments)
     has_binary = any(a.get("kind") == "binary" for a in att_list)
@@ -828,6 +991,7 @@ def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_
         order = ["Gemini"] + ([] if has_binary else ["OpenRouter"])
 
     web_meta = None
+    liq_meta = None
     pers = personal if isinstance(personal, dict) else SESSION_STORE.get("personal") or {}
     base_ov = str(pers.get("baseOverride") or "").strip()
     sys_prompt = build_system(focus, base_ov)
@@ -843,7 +1007,10 @@ def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_
     if use_web:
         raw_q = (search_query or "").strip() or next((m.get("content", "") for m in reversed(trimmed_msgs) if m.get("role") == "user"), "")
         # Bersihkan awalan instruksi skill jika masih terbawa
-        raw_q = re.sub(r"\s*Pisahkan sumber primer.*$", "", raw_q, flags=re.I | re.S).strip()
+        raw_q = re.sub(r"\s*(Pisahkan sumber primer|Gunakan format terstruktur).*$", "", raw_q, flags=re.I | re.S).strip()
+        raw_q = re.sub(r"^(Carikan dan rangkum|Lakukan analisa mendalam terhadap aset berikut)[^:]*:\s*", "", raw_q, flags=re.I).strip()
+        # Ambil data perbandingan likuiditas 2 titik jika aset terdeteksi (global-first)
+        liq_meta = fetch_liquidity_compare(raw_q, web_range=web_range)
         s_prov, s_results, s_err, s_status = run_web_search(raw_q, web_range=web_range)
         rng_info = _resolve_web_range(web_range)
         rng_text = f" | Rentang user: {rng_info['label']} ({rng_info['start_date']} s/d {rng_info['end_date']})" if rng_info else ""
@@ -890,6 +1057,25 @@ def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_
                     "Karena rentang yang dipilih pendek (<=3 bulan), beri bobot utama pada berita/data bertanggal paling baru dan tandai bila ada sumber lama yang sudah tidak mencerminkan kondisi saat ini."
                 )
             )
+            if liq_meta:
+                vol_line = (
+                    f"- Volume/Likuiditas ({liq_meta['start_date']} vs {liq_meta['end_date']}): "
+                    f"{liq_meta['end_vol_fmt']} {liq_meta['vol_sym']} {liq_meta['start_vol_fmt']} ({liq_meta['vol_pct']:+.2f}%)"
+                    if liq_meta.get("has_vol") else "- Volume/Likuiditas: tidak tersedia pada sumber ini"
+                )
+                ctx_lines.append(
+                    f"\n[DATA LIKUIDITAS & HARGA 2 TITIK — {liq_meta['asset']} via {liq_meta['source']} | Rentang: {liq_meta['range_label']}]\n"
+                    f"- Harga ({liq_meta['start_date']} vs {liq_meta['end_date']}): "
+                    f"{liq_meta['end_price_fmt']} {liq_meta['price_sym']} {liq_meta['start_price_fmt']} ({liq_meta['price_pct']:+.2f}%)\n"
+                    f"{vol_line}\n"
+                    f"WAJIB: (a) Gunakan sudut pandang PASAR GLOBAL secara default kecuali pengguna secara eksplisit meminta market Indonesia atau negara tertentu. "
+                    f"(b) Pertimbangkan data perbandingan likuiditas & simbol (>, <, ≈) di atas dalam menarik Kesimpulan Akhir & Keputusan Bersyarat."
+                )
+            else:
+                ctx_lines.append(
+                    "\nATURAN CAKUPAN PASAR: Utamakan data & sudut pandang PASAR GLOBAL secara default untuk keuangan/aset, kecuali pengguna secara eksplisit menyebut market Indonesia atau negara tertentu. "
+                    "Bila ada data perbandingan likuiditas terverifikasi di sumber/lampiran, wajib tampilkan angka awal vs kini beserta simbol (>, <, ≈) dan masukkan ke kesimpulan."
+                )
             sys_prompt = sys_prompt + "\n\n" + "\n".join(ctx_lines)
             web_meta = {
                 "used": True,
@@ -944,6 +1130,7 @@ def dispatch_chat(route: str, messages: list, focus: str, attachments=None, use_
                     "reasoning": reasoning,
                     "elapsed": round(elapsed, 2),
                     "web": web_meta,
+                    "liquidity": liq_meta,
                 }
             except urllib.error.HTTPError as e:
                 detail = e.read().decode("utf-8", errors="replace")[:200]
@@ -1619,6 +1806,34 @@ HTML_PAGE = r"""<!doctype html>
   @media (hover: hover) and (pointer: fine) {
     .cite-link:hover { border-color: var(--accent) !important; background: var(--bg); }
     .cite-link:hover::after { display: block; }
+  }
+  .liq-card {
+    margin: 0 0 10px 0; background: var(--surface); border: 1px solid var(--border);
+    border-radius: 14px; padding: 10px 13px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .liq-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    font-size: 12px; font-weight: 600; color: var(--text);
+  }
+  .liq-src { font-size: 11px; color: var(--muted); font-weight: 400; }
+  .liq-grid { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: center; }
+  .liq-rows { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; }
+  .liq-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .liq-lbl { color: var(--muted); min-width: 68px; font-size: 11.5px; }
+  .liq-val { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .liq-sym {
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: 0 6px; border-radius: 999px; font-weight: 700; font-size: 11.5px;
+    border: 1px solid var(--border); background: var(--bg); color: var(--accent);
+  }
+  .liq-pct { font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .liq-pct.up { color: var(--ok, #4ade80); }
+  .liq-pct.dn { color: var(--err, #f87171); }
+  .liq-pct.flat { color: var(--muted); }
+  .liq-svg { width: 132px; height: 50px; flex-shrink: 0; overflow: visible; }
+  @media (max-width: 520px) {
+    .liq-grid { grid-template-columns: 1fr; }
+    .liq-svg { width: 100%; max-width: 220px; }
   }
   .web-warn {
     margin: 0 0 8px 0; font-size: 12px; color: var(--warn, var(--accent));
@@ -2628,7 +2843,7 @@ const DEFAULT_SKILLS = [
     focus: "ekonomi + keuangan + pasar",
     route: "chat",
     useWeb: true,
-    prompt: "Lakukan analisa mendalam terhadap aset berikut sesuai rentang waktu yang dipilih (dan lampiran chart/PDF jika ada): {{input}}. Gunakan format terstruktur: (1) Data Terverifikasi — cantumkan hanya angka/fakta yang benar-benar ada di sumber atau lampiran beserta link [Selengkapnya](URL); jika harga/laporan resmi tidak tersedia, tulis 'Tidak ada data terverifikasi'. (2) Katalis Makro & Fundamental — pisahkan faktor jangka pendek (berita/sentimen) dan struktural (sesuai jenis aset yang dianalisa: valuasi, arus kas/imbal hasil, pasokan-permintaan, likuiditas, suku bunga, regulasi, atau siklus pasar). (3) Efek Positif & Negatif — berdasarkan data yang ditemukan, pisahkan tegas antara dampak/peluang positif dan risiko/tekanan negatif bagi pemegang aset maupun rambatan ke sektor terkait/makro. (4) Kesimpulan Akhir & Keputusan Bersyarat — tulis benang merah dan alasan logis MENGAPA kesimpulan ini ditarik dari data di atas, lalu status objektif (akumulasi bertahap / pantau / tunggu konfirmasi / hindari) lengkap dengan pemicu konfirmasi dan syarat batal (invalidation), bukan perintah beli/jual mutlak. (5) Indikator Pantauan — 2-3 metrik atau jadwal rilis berikutnya yang menentukan arah selanjutnya."
+    prompt: "Lakukan analisa mendalam terhadap aset berikut sesuai rentang waktu yang dipilih (dan lampiran chart/PDF jika ada). Utamakan sudut pandang & likuiditas pasar GLOBAL secara default kecuali saya secara eksplisit menyebut market Indonesia atau negara tertentu: {{input}}. Gunakan format terstruktur: (1) Data Terverifikasi — cantumkan hanya angka/fakta yang benar-benar ada di sumber atau lampiran beserta link [Selengkapnya](URL); jika harga/laporan resmi tidak tersedia, tulis 'Tidak ada data terverifikasi'. (2) Katalis Makro & Fundamental — pisahkan faktor jangka pendek (berita/sentimen) dan struktural (sesuai jenis aset yang dianalisa: valuasi, arus kas/imbal hasil, pasokan-permintaan, likuiditas, suku bunga, regulasi, atau siklus pasar). (3) Efek Positif & Negatif — berdasarkan data yang ditemukan, pisahkan tegas antara dampak/peluang positif dan risiko/tekanan negatif bagi pemegang aset maupun rambatan ke sektor terkait/makro. (4) Kesimpulan Akhir & Keputusan Bersyarat — tulis benang merah dan alasan logis MENGAPA kesimpulan ini ditarik dari data di atas (wajib pertimbangkan perbandingan likuiditas titik awal vs hari ini dengan simbol >, <, atau ≈ jika tersedia), lalu status objektif (akumulasi bertahap / pantau / tunggu konfirmasi / hindari) lengkap dengan pemicu konfirmasi dan syarat batal (invalidation), bukan perintah beli/jual mutlak. (5) Indikator Pantauan — 2-3 metrik atau jadwal rilis berikutnya yang menentukan arah selanjutnya."
   }
 ];
 let skillsState = DEFAULT_SKILLS.map(s => ({ ...s }));
@@ -3280,9 +3495,44 @@ function renderActiveSession() {
   setTimeout(updateJumpButtons, 80);
 }
 
+function renderLiquidityCard(liq) {
+  if (!liq || !liq.asset) return "";
+  const pctCls = (p) => (p > 2 ? "up" : (p < -2 ? "dn" : "flat"));
+  const fmtPct = (p) => `${p > 0 ? "+" : ""}${Number(p).toFixed(2)}%`;
+  const v1 = liq.has_vol ? Number(liq.start_vol) : Number(liq.start_price);
+  const v2 = liq.has_vol ? Number(liq.end_vol) : Number(liq.end_price);
+  const hi = Math.max(v1, v2, 1e-9), lo = Math.min(v1, v2);
+  const pad = hi === lo ? 0.5 : (hi - lo) * 0.2;
+  const mapY = (v) => {
+    if (hi === lo) return 24;
+    return 36 - ((v - (lo - pad)) / ((hi + pad) - (lo - pad))) * 26;
+  };
+  const y1 = mapY(v1).toFixed(1), y2 = mapY(v2).toFixed(1);
+  const chartLabel = liq.has_vol ? "Likuiditas" : "Harga";
+  const svg =
+    `<svg class="liq-svg" viewBox="0 0 132 50" aria-label="Grafik perbandingan ${esc(chartLabel)}">` +
+    `<line x1="18" y1="40" x2="114" y2="40" stroke="var(--border)" stroke-width="1"/>` +
+    `<line x1="22" y1="${y1}" x2="110" y2="${y2}" stroke="var(--accent)" stroke-width="2.2" stroke-linecap="round"/>` +
+    `<circle cx="22" cy="${y1}" r="3.5" fill="var(--bg)" stroke="var(--muted)" stroke-width="1.8"/>` +
+    `<circle cx="110" cy="${y2}" r="4" fill="var(--accent)"/>` +
+    `<text x="22" y="48" text-anchor="middle" font-size="8.5" fill="var(--muted)">Awal</text>` +
+    `<text x="110" y="48" text-anchor="middle" font-size="8.5" fill="var(--accent)">Kini</text>` +
+    `</svg>`;
+  const volRow = liq.has_vol
+    ? `<div class="liq-row"><span class="liq-lbl">Likuiditas</span><span class="liq-val">${esc(liq.end_vol_fmt)}</span><span class="liq-sym">${esc(liq.vol_sym)}</span><span class="liq-val" style="opacity:.8">${esc(liq.start_vol_fmt)}</span><span class="liq-pct ${pctCls(liq.vol_pct)}">(${fmtPct(liq.vol_pct)})</span></div>`
+    : "";
+  const priceRow =
+    `<div class="liq-row"><span class="liq-lbl">Harga</span><span class="liq-val">${esc(liq.end_price_fmt)}</span><span class="liq-sym">${esc(liq.price_sym)}</span><span class="liq-val" style="opacity:.8">${esc(liq.start_price_fmt)}</span><span class="liq-pct ${pctCls(liq.price_pct)}">(${fmtPct(liq.price_pct)})</span></div>`;
+  return (
+    `<div class="liq-card">` +
+    `<div class="liq-head"><span>${esc(liq.asset)} · ${esc(liq.range_label)} <span class="liq-src">(${esc(liq.start_date)} → ${esc(liq.end_date)})</span></span><span class="liq-src">${esc(liq.source)}</span></div>` +
+    `<div class="liq-grid"><div class="liq-rows">${priceRow}${volRow}</div>${svg}</div>` +
+    `</div>`
+  );
+}
 function buildAiHtml(data) {
   const aiIdx = aiStore.length;
-  aiStore.push({ reply: data.reply || "", provider: data.provider || "", model: data.model || "", web: data.web || null });
+  aiStore.push({ reply: data.reply || "", provider: data.provider || "", model: data.model || "", web: data.web || null, liquidity: data.liquidity || null });
   let html = "";
   if (data.web && data.web.used && Array.isArray(data.web.sources) && data.web.sources.length) {
     const items = data.web.sources.map(s => {
@@ -3299,6 +3549,7 @@ function buildAiHtml(data) {
     html += `<div class="web-warn">${data.web.all_exhausted ? "Kuota semua API search habis — toggle Web dimatikan otomatis." : "Pencarian web tidak aktif: " + esc(data.web.note)}</div>`;
   }
   if (data.reasoning) html += `<details class="think"><summary>Langkah berpikir</summary><pre>${esc(data.reasoning)}</pre></details>`;
+  if (data.liquidity) html += renderLiquidityCard(data.liquidity);
   html += `<div class="ai-body">${renderMd(data.reply)}</div>`;
   html += `<div class="ai-actions">` +
     `<button class="act-btn" title="Salin jawaban" onclick="copyAiMsg(${aiIdx}, this)">${ICON_COPY}<span>Salin</span></button>` +
@@ -4039,6 +4290,7 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
       model: data.model,
       elapsed: data.elapsed,
       web: data.web || null,
+      liquidity: data.liquidity || null,
     };
     if (data.web && data.web.status) updateWebToggleUI(data.web.status);
     session.history.push({ role: "assistant", content: data.reply });
