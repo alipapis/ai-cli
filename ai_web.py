@@ -37,10 +37,10 @@ BASE_SYSTEM = (
     "untuk Diagram (.svg/.mmd) gunakan blok ```mermaid; "
     "untuk kode sumber (.py/.js/.sh/.json/.pine/dll.) gunakan blok kode berlabel bahasa.\n"
     "8. Visual adaptif (hanya bila benar-benar memperjelas, jangan memaksa di pertanyaan ringan atau cek bug kecil): "
-    "bila ada data/kronologi/konsep yang lebih cepat dipahami secara visual, buat 1 blok ```html self-contained (CSS + SVG/Canvas bawaan tanpa CDN wajib, responsif, siap di-Preview & Cetak/PDF). "
-    "Pilih bentuk yang tepat: gunakan line/bar chart hanya untuk data angka nyata dengan satuan sama; "
-    "gunakan timeline/kartu perbandingan sejajar untuk tren non-angka atau isu antar periode (jangan pakai line chart untuk kategori kualitatif); "
-    "gunakan diagram SVG sederhana untuk alur sebab-akibat, relasi konsep, atau analogi visual.\n"
+    "bila ada data/kronologi/konsep yang lebih cepat dipahami secara visual, buat 1 blok ```html self-contained (CSS bawaan tanpa CDN wajib, responsif, siap di-Preview & Cetak/PDF). "
+    "Wajib pakai CSS Grid/Flexbox untuk peta konsep, kotak perbandingan internal-eksternal, timeline, dan alur (JANGAN menggambar kotak+panah+teks panjang pakai koordinat <svg> manual karena rawan keluar kotak & meleset). "
+    "Gunakan <canvas>/<svg> sederhana hanya untuk line/bar chart angka nyata dengan satuan sama; untuk tren non-angka pakai timeline/kartu sejajar (jangan line chart). "
+    "Selalu pakai variabel tema var(--bg), var(--surface), var(--border), var(--text), var(--muted), var(--accent), var(--accent-soft), var(--ok), var(--err) (otomatis disuntikkan oleh Preview sesuai mode gelap/terang) — hindari hardcoded background #fff atau warna biru mencolok.\n"
     "9. Kesimpulan berantai: setiap kesimpulan atau rekomendasi wajib merangkai bukti/data -> mekanisme/alasan penghubung -> kesimpulan "
     "dalam kalimat yang saling bersinambungan agar tidak terasa loncat atau putus; jangan pernah melompat dari fakta langsung ke klaim tanpa menjelaskan kenapa."
 )
@@ -2321,6 +2321,7 @@ HTML_PAGE = r"""<!doctype html>
     border-radius: 12px; padding: 6px; box-shadow: 0 10px 28px rgba(0,0,0,.35);
     z-index: 60; flex-direction: column; gap: 2px;
   }
+  .export-menu.down { bottom: auto; top: calc(100% + 6px); left: auto; right: 0; }
   .export-menu.open { display: flex; }
   .export-item {
     width: 100%; text-align: left; background: transparent; border: none;
@@ -2331,7 +2332,7 @@ HTML_PAGE = r"""<!doctype html>
   .export-item small { color: var(--muted); font-size: 10.5px; }
   .preview-frame {
     width: 100%; height: 68vh; border: 1px solid var(--border);
-    border-radius: 10px; background: #fff;
+    border-radius: 10px; background: var(--bg);
   }
   .web-sources a { color: var(--accent); text-decoration: none; }
   .web-sources a:hover { text-decoration: underline; }
@@ -3289,8 +3290,15 @@ HTML_PAGE = r"""<!doctype html>
       <div class="modal-head">
         <h2>Preview Dokumen</h2>
         <div style="display:flex;gap:8px;align-items:center">
-          <button type="button" class="mini-btn" id="previewPrintBtn">Cetak / PDF</button>
-          <button type="button" class="mini-btn" id="previewDlBtn">Unduh .html</button>
+          <div class="export-wrap">
+            <button type="button" class="mini-btn" id="previewExportBtn">Ekspor ▾</button>
+            <div class="export-menu down" id="previewExportMenu" role="menu">
+              <button type="button" class="export-item" data-pv-fmt="pdf"><strong>Cetak / PDF</strong><small>Dialog cetak / simpan PDF</small></button>
+              <button type="button" class="export-item" data-pv-fmt="doc"><strong>Dokumen Word (.doc)</strong><small>Bisa dibuka di Word / LibreOffice</small></button>
+              <button type="button" class="export-item" data-pv-fmt="html"><strong>Halaman Web (.html)</strong><small>File HTML siap buka di browser</small></button>
+              <button type="button" class="export-item" data-pv-fmt="txt"><strong>Teks Biasa (.txt)</strong><small>Teks bersih tanpa kode HTML</small></button>
+            </div>
+          </div>
           <button type="button" class="mini-btn" id="previewCloseBtn">Tutup</button>
         </div>
       </div>
@@ -3820,7 +3828,7 @@ const DEFAULT_SKILLS = [
     focus: "auto",
     route: "code",
     useWeb: true,
-    prompt: "Lakukan riset mendalam 360° (luar–dalam) terhadap topik berikut secara objektif dan berbasis bukti:\n{{input}}\n\nSusun analisis terstruktur:\n1. **Ringkasan Eksekutif & Batasan** — inti temuan dalam 2–3 kalimat beserta cakupan waktu/wilayah yang relevan.\n2. **Analisis Internal (Dalam)** — struktur, mekanisme inti, komponen utama, kekuatan, kelemahan, dan asumsi dasar topik.\n3. **Analisis Eksternal (Luar)** — tren pasar/global, sejarah atau siklus, regulasi, faktor sosial/teknologi, kompetitor, dan pemicu eksternal beserta link [Selengkapnya](URL).\n4. **Data & Bukti Terverifikasi** — pisahkan fakta angka terverifikasi, estimasi wajar, dan hal yang belum ada datanya (jangan mengarang angka).\n5. **Visualisasi Adaptif** — bila relevan untuk membantu pemahaman dan daya ingat, buat 1 blok ```html self-contained (CSS + Canvas/SVG bawaan tanpa CDN wajib, responsif, siap di-Preview & Cetak/PDF). Pilih bentuk yang benar: line/bar chart hanya untuk data angka nyata dengan satuan sama; timeline atau kartu perbandingan sejajar untuk tren non-angka/isu antar periode (jangan paksa line chart untuk kategori kualitatif); diagram SVG untuk peta internal–eksternal atau sebab-akibat.\n6. **Kesimpulan Akhir & Dampak** — tulis secara bersinambungan dengan alur bukti internal + eksternal -> alasan/mekanisme penghubung -> kesimpulan akhir (jangan melompat dari data langsung ke opini), lalu peluang vs risiko utama serta 2–3 indikator pantauan berikutnya."
+    prompt: "Lakukan riset mendalam 360° (luar–dalam) terhadap topik berikut secara objektif dan berbasis bukti:\n{{input}}\n\nSusun analisis terstruktur:\n1. **Ringkasan Eksekutif & Batasan** — inti temuan dalam 2–3 kalimat beserta cakupan waktu/wilayah yang relevan.\n2. **Analisis Internal (Dalam)** — struktur, mekanisme inti, komponen utama, kekuatan, kelemahan, dan asumsi dasar topik.\n3. **Analisis Eksternal (Luar)** — tren pasar/global, sejarah atau siklus, regulasi, faktor sosial/teknologi, kompetitor, dan pemicu eksternal beserta link [Selengkapnya](URL).\n4. **Data & Bukti Terverifikasi** — pisahkan fakta angka terverifikasi, estimasi wajar, dan hal yang belum ada datanya (jangan mengarang angka).\n5. **Visualisasi Adaptif** — bila relevan untuk membantu pemahaman dan daya ingat, buat 1 blok ```html self-contained (tanpa CDN wajib, siap di-Preview & Cetak/PDF) dengan variabel tema var(--bg), var(--surface), var(--border), var(--text), var(--muted), var(--accent), var(--accent-soft). Gunakan CSS Grid/Flexbox (bukan kotak+panah <svg> manual) untuk peta internal–eksternal, alur sebab–akibat, atau timeline/kartu perbandingan non-angka; gunakan line/bar chart (<canvas>/<svg>) hanya untuk data angka nyata dengan satuan sama.\n6. **Kesimpulan Akhir & Dampak** — tulis secara bersinambungan dengan alur bukti internal + eksternal -> alasan/mekanisme penghubung -> kesimpulan akhir (jangan melompat dari data langsung ke opini), lalu peluang vs risiko utama serta 2–3 indikator pantauan berikutnya."
   },
   {
     cmd: "mentor",
@@ -6495,31 +6503,137 @@ function _printHtmlString(htmlStr) {
   };
   f.srcdoc = htmlStr;
 }
+function _buildThemedPreviewHtml(rawHtml) {
+  const theme = rootEl.getAttribute("data-theme") === "light" ? "light" : "dark";
+  const vars = theme === "light"
+    ? `--bg:#f5efe4;--surface:#ece3d3;--surface-2:#e7ddcb;--border:#d0c3ad;--text:#2c241e;--muted:#6c5f52;--accent:#9f5a2c;--accent-soft:rgba(159,90,44,.12);--ok:#3e6b46;--ok-soft:rgba(62,107,70,.12);--err:#a43d32;--err-soft:rgba(164,61,50,.10);color-scheme:light;`
+    : `--bg:#1b1815;--surface:#28231e;--surface-2:#322c26;--border:#3a332b;--text:#e8e0d5;--muted:#a69c90;--accent:#d8a96c;--accent-soft:rgba(216,169,108,.14);--ok:#8ab88f;--ok-soft:rgba(138,184,143,.14);--err:#e08275;--err-soft:rgba(224,130,117,.12);color-scheme:dark;`;
+  const darkOverride = theme === "dark" ? `
+    html, body { background: var(--bg) !important; color: var(--text) !important; }
+    .container, .wrap, .wrapper, .page, .sheet, .card, .panel, main, section, article {
+      background-color: transparent; color: var(--text);
+    }
+    svg text { fill: var(--text); }
+    svg [fill="#fff"], svg [fill="#ffffff"], svg [fill="white"], svg [fill="#f8fafc"], svg [fill="#f9fafb"], svg [fill="#f3f4f6"] { fill: var(--surface) !important; }
+    svg [fill="#eff6ff"], svg [fill="#dbeafe"] { fill: var(--accent-soft) !important; }
+    svg [fill="#fef3c7"], svg [fill="#fffbeb"] { fill: var(--surface-2) !important; }
+    svg [stroke="#3b82f6"], svg [stroke="#2563eb"], svg [stroke="#1d4ed8"] { stroke: var(--accent) !important; }
+    svg [stroke="#cbd5e1"], svg [stroke="#94a3b8"], svg [stroke="#64748b"], svg [stroke="#d1d5db"], svg [stroke="#e5e7eb"], svg [stroke="#475569"], svg [stroke="#334155"] { stroke: var(--border) !important; }
+    svg [fill="#0f172a"], svg [fill="#111827"], svg [fill="#1e293b"], svg [fill="#334155"], svg [fill="#1e40af"], svg [fill="#1d4ed8"], svg [fill="#92400e"] { fill: var(--text) !important; }
+    svg [fill="#475569"], svg [fill="#64748b"], svg [fill="#6b7280"] { fill: var(--muted) !important; }
+  ` : `
+    html, body { background: var(--bg) !important; color: var(--text) !important; }
+  `;
+  const injectedStyle = `<style id="ai-hub-theme-sync">
+    :root { ${vars} }
+    * { box-sizing: border-box; }
+    html, body, h1, h2, h3, h4, h5, h6, p, li, td, th, div, span, button, input, text {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif !important;
+    }
+    code, pre, kbd, samp {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace !important;
+    }
+    body {
+      margin: 0; padding: 22px;
+      line-height: 1.55; word-wrap: break-word; overflow-wrap: break-word;
+    }
+    h1, h2, h3, h4 { color: var(--text); margin: 0 0 10px; line-height: 1.3; }
+    h1, h2 { border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 14px; }
+    p { margin: 0 0 10px; }
+    table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13.5px; }
+    th, td { border: 1px solid var(--border); padding: 8px 10px; text-align: left; vertical-align: top; }
+    th { background: var(--surface); color: var(--text); font-weight: 600; }
+    svg { max-width: 100%; height: auto; display: block; margin: 0 auto; overflow: visible; }
+    ${darkOverride}
+    @media (max-width: 640px) { body { padding: 14px; } }
+    @media print {
+      :root { --bg:#ffffff;--surface:#f4f4f5;--surface-2:#fafafa;--border:#d4d4d8;--text:#18181b;--muted:#52525b;--accent:#8a4f23;--accent-soft:#f5efe4;color-scheme:light; }
+      html, body { background: #ffffff !important; color: #18181b !important; padding: 0; }
+      svg text { fill: #18181b !important; }
+    }
+  </style>`;
+  const src = String(rawHtml || "");
+  const hasHtml = /<html[\s>]/i.test(src);
+  if (hasHtml) {
+    if (/<\/head>/i.test(src)) return src.replace(/<\/head>/i, injectedStyle + "</head>");
+    return src.replace(/<html([^>]*)>/i, `<html$1><head>${injectedStyle}</head>`);
+  }
+  return `<!DOCTYPE html><html lang="id"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">${injectedStyle}</head><body>${src}</body></html>`;
+}
 window.previewHtmlCode = (idx) => {
   const item = codeStore[idx]; if (!item) return;
   _activePreviewIdx = idx;
   const modal = document.getElementById("htmlPreviewModal");
   const frame = document.getElementById("htmlPreviewFrame");
   if (!modal || !frame) return;
-  frame.srcdoc = item.code || "";
+  frame.srcdoc = _buildThemedPreviewHtml(item.code || "");
   modal.classList.add("open");
   modal.setAttribute("aria-hidden", "false");
 };
+function _buildPrintHtmlWithFonts(rawHtml) {
+  const printStyle = `<style id="ai-hub-print-fonts">
+    @page { size: A4; margin: 16mm; }
+    html, body, h1, h2, h3, h4, h5, h6, p, li, td, th, div, span, text {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif !important;
+    }
+    code, pre, kbd, samp {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace !important;
+    }
+    html, body { background: #ffffff !important; color: #18181b !important; }
+    svg { max-width: 100%; height: auto; }
+    svg text { fill: #18181b !important; }
+  </style>`;
+  const src = String(rawHtml || "");
+  if (/<html[\s>]/i.test(src)) {
+    if (/<\/head>/i.test(src)) return src.replace(/<\/head>/i, printStyle + "</head>");
+    return src.replace(/<html([^>]*)>/i, `<html$1><head>${printStyle}</head>`);
+  }
+  return `<!DOCTYPE html><html lang="id"><head><meta charset="UTF-8">${printStyle}</head><body>${src}</body></html>`;
+}
 window.printHtmlCode = (idx) => {
   const item = codeStore[idx]; if (!item) return;
-  _printHtmlString(item.code || "");
+  _printHtmlString(_buildPrintHtmlWithFonts(item.code || ""));
 };
 (function(){
   const modal = document.getElementById("htmlPreviewModal");
   const closeBtn = document.getElementById("previewCloseBtn");
-  const printBtn = document.getElementById("previewPrintBtn");
-  const dlBtn = document.getElementById("previewDlBtn");
+  const expBtn = document.getElementById("previewExportBtn");
+  const expMenu = document.getElementById("previewExportMenu");
   const frame = document.getElementById("htmlPreviewFrame");
-  const close = () => { if (modal) { modal.classList.remove("open"); modal.setAttribute("aria-hidden", "true"); } if (frame) frame.srcdoc = ""; };
+  const close = () => {
+    _closeAllExportMenus();
+    if (modal) { modal.classList.remove("open"); modal.setAttribute("aria-hidden", "true"); }
+    if (frame) frame.srcdoc = "";
+  };
   if (closeBtn) closeBtn.onclick = close;
   if (modal) modal.addEventListener("click", (e) => { if (e.target === modal) close(); });
-  if (printBtn) printBtn.onclick = () => { if (_activePreviewIdx != null) printHtmlCode(_activePreviewIdx); };
-  if (dlBtn) dlBtn.onclick = () => { if (_activePreviewIdx != null) dlCode(_activePreviewIdx); };
+  if (expBtn && expMenu) {
+    expBtn.onclick = (e) => {
+      e.stopPropagation();
+      const willOpen = !expMenu.classList.contains("open");
+      _closeAllExportMenus();
+      if (willOpen) expMenu.classList.add("open");
+    };
+    expMenu.querySelectorAll("[data-pv-fmt]").forEach(btn => {
+      btn.onclick = () => {
+        _closeAllExportMenus();
+        if (_activePreviewIdx == null) return;
+        const item = codeStore[_activePreviewIdx];
+        if (!item) return;
+        const raw = item.code || "";
+        const base = `preview_${_activePreviewIdx + 1}`;
+        const fmt = btn.getAttribute("data-pv-fmt");
+        if (fmt === "pdf") { _printHtmlString(_buildPrintHtmlWithFonts(raw)); return; }
+        if (fmt === "html") { _dlBlob(_buildPrintHtmlWithFonts(raw), "text/html;charset=utf-8", `${base}.html`); return; }
+        if (fmt === "doc") { _dlBlob("\ufeff" + _buildPrintHtmlWithFonts(raw), "application/msword;charset=utf-8", `${base}.doc`); return; }
+        if (fmt === "txt") {
+          const doc = new DOMParser().parseFromString(raw, "text/html");
+          const txt = (doc.body?.innerText || doc.body?.textContent || "").trim();
+          _dlBlob(txt, "text/plain;charset=utf-8", `${base}.txt`);
+        }
+      };
+    });
+  }
 })();
 
 function _closeAllExportMenus() {
@@ -6541,7 +6655,8 @@ function _buildPrintableDoc(replyMd, title = "Dokumen AI Hub Lokal") {
   const bodyHtml = renderMd(replyMd || "");
   return `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>${esc(title)}</title><style>` +
     `@page{size:A4;margin:18mm}` +
-    `body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#1f2328;line-height:1.6;max-width:780px;margin:24px auto;padding:0 16px}` +
+    `body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif;color:#1f2328;line-height:1.6;max-width:780px;margin:24px auto;padding:0 16px}` +
+    `code,pre,kbd,samp{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}` +
     `h1,h2,h3{margin:16px 0 8px;line-height:1.3}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13px}` +
     `th,td{border:1px solid #d0d7de;padding:7px 9px;text-align:left;vertical-align:top;word-break:normal}` +
     `th{background:#f6f8fa;font-weight:600}pre{background:#f6f8fa;border:1px solid #d0d7de;border-radius:6px;padding:10px;overflow-x:auto;font-size:12px}` +
