@@ -2385,6 +2385,7 @@ HTML_PAGE = r"""<!doctype html>
     padding-bottom: 1px;
     transition: background-color 160ms ease;
   }
+  .act-btn.tts-replay-btn.playing { color: var(--accent); border-color: var(--accent); }
   .tts-tw.tts-sent-active {
     background-color: color-mix(in srgb, var(--accent) 11%, transparent);
     background-size: var(--p, 0%) 2px;
@@ -5344,6 +5345,17 @@ function _splitSpeechChunks(text, maxLen = 175) {
   if (buf) chunks.push(buf);
   return chunks;
 }
+const ICON_SPEAKER = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
+const ICON_STOP_SQ = `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>`;
+let _activeReplayBtn = null;
+function _resetReplayBtn() {
+  if (_activeReplayBtn) {
+    _activeReplayBtn.classList.remove("playing");
+    _activeReplayBtn.title = "Putar suara jawaban";
+    _activeReplayBtn.innerHTML = `${ICON_SPEAKER}<span>Putar</span>`;
+    _activeReplayBtn = null;
+  }
+}
 let _ttsActiveObjUrl = null;
 let _ttsPrefetch = null; // { url, ctrl, promise }
 function _revokeActiveObjUrl() {
@@ -5412,6 +5424,7 @@ function _stopVoiceTTS() {
   _revokeActiveObjUrl();
   try { if ("speechSynthesis" in window) window.speechSynthesis.cancel(); } catch {}
   _clearTtsHighlight();
+  _resetReplayBtn();
   if (micBtn) micBtn.classList.remove("speaking");
 }
 function _playGoogleTts(spokenText, onDone, onFail, targetEl = null, providerMode = "edge") {
@@ -5994,6 +6007,7 @@ function buildAiHtml(data) {
       `</div>` +
     `</span>` +
     `<button class="act-btn" title="Bagikan jawaban" onclick="shareAiMsg(${aiIdx}, this)">${ICON_SHARE}<span>Bagikan</span></button>` +
+    `<button class="act-btn tts-replay-btn" title="Putar suara jawaban" onclick="replayAiMsg(${aiIdx}, this)">${ICON_SPEAKER}<span>Putar</span></button>` +
     `<span class="meta" style="margin-left:auto"><span>${esc(data.provider)} · ${esc(data.model)}</span><span>${data.elapsed}s</span></span>` +
   `</div>`;
   return html;
@@ -6021,6 +6035,55 @@ window.shareAiMsg = async (idx, btn) => {
     await navigator.clipboard.writeText(item.reply);
     if (sp) { sp.textContent = "Tersalin"; setTimeout(() => sp.textContent = "Bagikan", 1500); }
   } catch {}
+};
+window.replayAiMsg = (idx, btn) => {
+  const item = aiStore[idx];
+  if (!item) return;
+  if (_activeReplayBtn === btn && _voiceSpeaking) {
+    _stopVoiceTTS();
+    statusLine.textContent = "Pemutaran suara dihentikan.";
+    return;
+  }
+  _stopVoiceTTS();
+  const spoken = _cleanForSpeech(item.reply);
+  if (!spoken) {
+    statusLine.textContent = "Tidak ada teks untuk dibacakan.";
+    return;
+  }
+  const targetEl = btn ? btn.closest(".msg-ai") : null;
+  _ttsAutoScroll = true;
+  _voiceSpeaking = true;
+  if (btn) {
+    _activeReplayBtn = btn;
+    btn.classList.add("playing");
+    btn.title = "Hentikan pemutaran suara";
+    btn.innerHTML = `${ICON_STOP_SQ}<span>Berhenti</span>`;
+  }
+  const finish = () => {
+    _clearTtsHighlight();
+    _resetReplayBtn();
+    _voiceSpeaking = false;
+    if (micBtn) micBtn.classList.remove("speaking");
+    statusLine.textContent = "Siap";
+  };
+  const prov = _getVoiceProvider();
+  const rate = _getVoicePlaybackRate();
+  if (prov === "browser") {
+    statusLine.textContent = `Memutar ulang · Browser Lokal (${rate}x · vol ${voiceConfig.volume}%)...`;
+    _speakBrowserFallback(spoken, finish, targetEl);
+    return;
+  }
+  statusLine.textContent = `Memutar ulang · ${_ttsProvLabel(prov)} (${rate}x · vol ${voiceConfig.volume}%)...`;
+  _playGoogleTts(
+    spoken,
+    finish,
+    (remText) => {
+      statusLine.textContent = "Semua TTS online macet, lanjut pakai Browser Lokal...";
+      _speakBrowserFallback(remText || spoken, finish, targetEl);
+    },
+    targetEl,
+    prov
+  );
 };
 
 document.getElementById("newChat").onclick = () => {
