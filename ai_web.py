@@ -3282,20 +3282,20 @@ HTML_PAGE = r"""<!doctype html>
       <div class="set-view" id="setViewVoice">
         <div class="setting-row">
           <label>Sumber suara AI (TTS)</label>
-          <input type="hidden" id="voiceProviderInput" value="google">
+          <input type="hidden" id="voiceProviderInput" value="edge">
           <div class="sk-dd-wrap" id="voiceProviderDd" style="max-width:260px">
             <button type="button" class="sk-dd-btn" id="voiceProviderBtn" aria-haspopup="menu" aria-expanded="false" style="width:100%">
-              <span id="voiceProviderLabel">Google Translate</span><span class="chev">▾</span>
+              <span id="voiceProviderLabel">Edge TTS (Neural)</span><span class="chev">▾</span>
             </button>
             <div class="dd-menu sk-dd-menu" id="voiceProviderMenu" role="menu">
-              <button type="button" class="dd-item active" data-val="google">Google Translate</button>
-              <button type="button" class="dd-item" data-val="edge">Edge TTS (Neural)</button>
+              <button type="button" class="dd-item active" data-val="edge">Edge TTS (Neural)</button>
+              <button type="button" class="dd-item" data-val="google">Google Translate</button>
               <button type="button" class="dd-item" data-val="browser">Browser Lokal</button>
             </div>
           </div>
-          <span class="setting-sub">Default: Google Translate (nol install). Pilih Edge TTS untuk suara Cewek/Cowok neural (perlu 1× install <code>edge-tts</code>).</span>
+          <span class="setting-sub">Default: Edge TTS (Cewek/Cowok neural). Failover otomatis ke Google Translate → Browser Lokal jika macet atau belum terpasang.</span>
         </div>
-        <div class="setting-row" id="voiceEdgeVoiceRow" style="display:none">
+        <div class="setting-row" id="voiceEdgeVoiceRow">
           <label>Pilihan suara Edge TTS</label>
           <input type="hidden" id="voiceEdgeVoiceInput" value="id-ID-GadisNeural">
           <div class="sk-dd-wrap" id="voiceEdgeVoiceDd" style="max-width:290px">
@@ -4789,8 +4789,34 @@ const agentChipOff = document.getElementById("agentChipOff");
 const agentMenuPill = document.getElementById("agentMenuPill");
 let agentEnabled = false;
 let agentConfig = { maxSteps: 5, instructions: "" };
-let voiceConfig = { provider: "google", edgeVoice: "id-ID-GadisNeural", speedOffset: 0.5, volume: 100, idleTimeoutSec: 30, lineOffsetSec: 0.2 };
+let voiceConfig = { provider: "edge", edgeVoice: "id-ID-GadisNeural", speedOffset: 0.5, volume: 100, idleTimeoutSec: 30, lineOffsetSec: 0.2 };
 let _edgeTtsAvailable = null;
+const TTS_COOLDOWN_MS = 60000;
+const TTS_LOAD_TIMEOUT_MS = 6000;
+const _ttsCooldownUntil = { edge: 0, google: 0, browser: 0 };
+let _ttsWatchdogTimer = null;
+function _clearTtsWatchdog() {
+  if (_ttsWatchdogTimer) { clearTimeout(_ttsWatchdogTimer); _ttsWatchdogTimer = null; }
+}
+function _ttsProvLabel(p) {
+  if (p === "edge") return `Edge TTS (${_edgeVoiceShortLabel()})`;
+  if (p === "google") return "Google Translate";
+  return "Browser Lokal";
+}
+function _getTtsChain(primary) {
+  if (primary === "browser") return ["browser"];
+  if (primary === "google") return ["google", "edge", "browser"];
+  return ["edge", "google", "browser"];
+}
+function _isTtsUsable(prov) {
+  if (prov === "edge" && _edgeTtsAvailable === false) return false;
+  return Date.now() >= (_ttsCooldownUntil[prov] || 0);
+}
+function _markTtsFailed(prov) {
+  if (prov === "edge" || prov === "google") {
+    _ttsCooldownUntil[prov] = Date.now() + TTS_COOLDOWN_MS;
+  }
+}
 function _getVoiceEdgeVoice() {
   return voiceConfig.edgeVoice === "id-ID-ArdiNeural" ? "id-ID-ArdiNeural" : "id-ID-GadisNeural";
 }
@@ -4828,8 +4854,8 @@ function _formatLineOffsetHint(val) {
   return `0.0 dtk (tepat sesuai estimasi audio)`;
 }
 function _getVoiceProvider() {
-  if (voiceConfig.provider === "edge" || voiceConfig.provider === "browser") return voiceConfig.provider;
-  return "google";
+  if (voiceConfig.provider === "google" || voiceConfig.provider === "browser") return voiceConfig.provider;
+  return "edge";
 }
 function _normalizeSpeedOffset(val) {
   const n = Number(val);
@@ -5018,42 +5044,69 @@ function _findChunkTokenRange(st, chunkText) {
   const words = String(chunkText || "").split(/\s+/).map(_ttsNormWord).filter(Boolean);
   if (!words.length) return null;
   const tokens = st.tokens;
-  const anchor = words[0];
-  const anchor2 = words[1] || "";
+  const prevCursor = st.cursor || 0;
+  const searchEnd = Math.min(tokens.length, prevCursor + 120);
   let start = -1;
-  const searchEnd = Math.min(tokens.length, st.cursor + 90);
-  for (let i = st.cursor; i < searchEnd; i++) {
-    if (tokens[i].norm === anchor) {
-      if (!anchor2 || (i + 1 < tokens.length && tokens[i + 1].norm === anchor2)) {
+  let startWordIdx = 0;
+  // Pass 1: 2-word anchor near cursor
+  for (let wi = 0; wi < Math.min(4, words.length) && start === -1; wi++) {
+    const a1 = words[wi];
+    const a2 = words[wi + 1] || "";
+    if (!a1) continue;
+    for (let i = prevCursor; i < searchEnd; i++) {
+      if (tokens[i].norm === a1 && (!a2 || (i + 1 < tokens.length && tokens[i + 1].norm === a2))) {
         start = i;
+        startWordIdx = wi;
         break;
       }
     }
   }
+  // Pass 2: 1-word anchor within near window
   if (start === -1) {
-    for (let i = st.cursor; i < tokens.length; i++) {
-      if (tokens[i].norm === anchor) { start = i; break; }
+    const nearEnd = Math.min(tokens.length, prevCursor + 70);
+    for (let wi = 0; wi < Math.min(4, words.length) && start === -1; wi++) {
+      const a1 = words[wi];
+      if (a1.length < 2) continue;
+      for (let i = prevCursor; i < nearEnd; i++) {
+        if (tokens[i].norm === a1) {
+          start = i;
+          startWordIdx = wi;
+          break;
+        }
+      }
     }
   }
+  // If still unmatched, do NOT advance cursor so next sentence recovers cleanly
   if (start === -1) return null;
   let ti = start;
-  let wi = 0;
+  let wi = startWordIdx;
   let matchedEnd = start;
-  while (ti < tokens.length && wi < words.length) {
+  let misses = 0;
+  while (ti < tokens.length && wi < words.length && misses < 6) {
     if (!tokens[ti].norm) { ti++; continue; }
     if (tokens[ti].norm === words[wi]) {
       matchedEnd = ti;
       wi++;
       ti++;
+      misses = 0;
     } else if (ti + 1 < tokens.length && tokens[ti + 1].norm === words[wi]) {
       matchedEnd = ti + 1;
       wi++;
       ti += 2;
+      misses = 0;
+    } else if (wi + 1 < words.length && tokens[ti].norm === words[wi + 1]) {
+      matchedEnd = ti;
+      wi += 2;
+      ti++;
+      misses = 0;
     } else {
       wi++;
+      misses++;
     }
   }
-  st.cursor = Math.min(tokens.length - 1, matchedEnd + 1);
+  if (matchedEnd >= prevCursor && matchedEnd < tokens.length) {
+    st.cursor = Math.min(tokens.length - 1, matchedEnd + 1);
+  }
   return { from: start, to: Math.max(start, matchedEnd) };
 }
 function _setActiveSentenceRange(st, range) {
@@ -5116,10 +5169,153 @@ function _paintActiveSentenceProgress(st, range, prog) {
   }
   _maybeAutoScrollToEl(leadEl, false);
 }
+const _ID_MONTHS = ["Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember"];
+const _ID_SMALL = ["","satu","dua","tiga","empat","lima","enam","tujuh","delapan","sembilan","sepuluh","sebelas"];
+function _numToWordsId(n) {
+  n = Math.floor(Math.abs(Number(n) || 0));
+  if (n === 0) return "nol";
+  if (n < 12) return _ID_SMALL[n];
+  if (n < 20) return _ID_SMALL[n - 10] + " belas";
+  if (n < 100) return _ID_SMALL[Math.floor(n / 10)] + " puluh" + (n % 10 ? " " + _ID_SMALL[n % 10] : "");
+  if (n < 200) return "seratus" + (n % 100 ? " " + _numToWordsId(n - 100) : "");
+  if (n < 1000) return _ID_SMALL[Math.floor(n / 100)] + " ratus" + (n % 100 ? " " + _numToWordsId(n % 100) : "");
+  if (n < 2000) return "seribu" + (n % 1000 ? " " + _numToWordsId(n - 1000) : "");
+  if (n < 1e6) return _numToWordsId(Math.floor(n / 1000)) + " ribu" + (n % 1000 ? " " + _numToWordsId(n % 1000) : "");
+  if (n < 1e9) return _numToWordsId(Math.floor(n / 1e6)) + " juta" + (n % 1e6 ? " " + _numToWordsId(n % 1e6) : "");
+  if (n < 1e12) return _numToWordsId(Math.floor(n / 1e9)) + " miliar" + (n % 1e9 ? " " + _numToWordsId(n % 1e9) : "");
+  return _numToWordsId(Math.floor(n / 1e12)) + " triliun" + (n % 1e12 ? " " + _numToWordsId(n % 1e12) : "");
+}
+function _decDigitsId(decStr) {
+  const clean = String(decStr || "").replace(/0+$/, "");
+  if (!clean) return "";
+  const map = ["nol","satu","dua","tiga","empat","lima","enam","tujuh","delapan","sembilan"];
+  return " koma " + clean.split("").map(c => map[Number(c)] ?? c).join(" ");
+}
+function _parseSmartNum(raw) {
+  let s = String(raw || "").trim();
+  const hasDot = s.includes(".");
+  const hasComma = s.includes(",");
+  if (hasDot && hasComma) {
+    // Whichever appears last is the decimal separator
+    if (s.lastIndexOf(".") > s.lastIndexOf(",")) {
+      const [intP, decP] = s.split(/\.(?=[^.]*$)/);
+      return { intVal: Number(intP.replace(/,/g, "")) || 0, decStr: decP || "" };
+    }
+    const [intP, decP] = s.split(/,(?=[^,]*$)/);
+    return { intVal: Number(intP.replace(/\./g, "")) || 0, decStr: decP || "" };
+  }
+  if (hasDot) {
+    const parts = s.split(".");
+    if (parts.length > 2 || (parts.length === 2 && parts[1].length === 3 && parts[0].length <= 3)) {
+      return { intVal: Number(s.replace(/\./g, "")) || 0, decStr: "" };
+    }
+    return { intVal: Number(parts[0]) || 0, decStr: parts[1] || "" };
+  }
+  if (hasComma) {
+    const parts = s.split(",");
+    if (parts.length > 2 || (parts.length === 2 && parts[1].length === 3 && parts[0].length <= 3)) {
+      return { intVal: Number(s.replace(/,/g, "")) || 0, decStr: "" };
+    }
+    return { intVal: Number(parts[0]) || 0, decStr: parts[1] || "" };
+  }
+  return { intVal: Number(s) || 0, decStr: "" };
+}
+function _speakNumId(raw, suffixWord = "") {
+  const { intVal, decStr } = _parseSmartNum(raw);
+  const dec = _decDigitsId(decStr);
+  return (_numToWordsId(intVal) + dec + (suffixWord ? " " + suffixWord : "")).replace(/\s+/g, " ").trim();
+}
+function _normalizeForSpeechId(text) {
+  const sfxMap = { K: "ribu", M: "juta", B: "miliar", T: "triliun" };
+  let out = String(text || "");
+  // Dates YYYY-MM-DD
+  out = out.replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, (_, y, m, d) => {
+    const mi = Number(m) - 1;
+    const mn = _ID_MONTHS[mi] || m;
+    return `${_numToWordsId(Number(d))} ${mn} ${_numToWordsId(Number(y))}`;
+  });
+  // Times HH:MM(:SS)
+  out = out.replace(/(?:\bpukul\s+)?\b(\d{1,2}):(\d{2})(?::\d{1,2})?\b/gi, (_, h, m) => {
+    const hh = Number(h), mm = Number(m);
+    if (hh > 23 || mm > 59) return _;
+    return mm === 0 ? `pukul ${_numToWordsId(hh)}` : `pukul ${_numToWordsId(hh)} lewat ${_numToWordsId(mm)}`;
+  });
+  // Currency with K/M/B/T suffix: $12.62B
+  out = out.replace(/\$\s*(\d[\d.,]*)\s*([KMBT])\b/gi, (_, n, sf) => _speakNumId(n, `${sfxMap[sf.toUpperCase()] || ""} dolar`));
+  // Currency $1.500 / $49,301.11
+  out = out.replace(/\$\s*(\d[\d.,]*)/g, (_, n) => _speakNumId(n, "dolar"));
+  // Rupiah Rp 15.000 / Rp15.000
+  out = out.replace(/\bRp\.?\s*(\d[\d.,]*)/gi, (_, n) => _speakNumId(n, "rupiah"));
+  // Euro €250
+  out = out.replace(/€\s*(\d[\d.,]*)/g, (_, n) => _speakNumId(n, "euro"));
+  // Percentages +4.80% / -36.07% / 4.80%
+  out = out.replace(/([+-])?(\d[\d.,]*)\s*%/g, (_, sign, n) => {
+    const pre = sign === "+" ? "plus " : (sign === "-" ? "minus " : "");
+    return pre + _speakNumId(n, "persen");
+  });
+  // Plain number with K/M/B/T suffix (e.g. 12.5B)
+  out = out.replace(/\b(\d+(?:[.,]\d+)?)([KMBT])\b/g, (_, n, sf) => _speakNumId(n, sfxMap[sf.toUpperCase()] || ""));
+  // Standalone formatted numbers (1.500, 49,301.11, 10000)
+  out = out.replace(/\b(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?|\d+[.,]\d+|\d{2,})\b/g, (m) => {
+    if (m.length > 15) return m;
+    return _speakNumId(m);
+  });
+  // Indonesian abbreviations
+  out = out
+    .replace(/\bs\/d\b|\bs\.d\./gi, "sampai dengan")
+    .replace(/\bmis\./gi, "misalnya")
+    .replace(/\bcth\./gi, "contoh")
+    .replace(/\bdll\./gi, "dan lain-lain")
+    .replace(/\bdst\./gi, "dan seterusnya")
+    .replace(/\bdsb\./gi, "dan sebagainya")
+    .replace(/\btgl\./gi, "tanggal")
+    .replace(/\bvol\./gi, "volume")
+    .replace(/\bno\./gi, "nomor")
+    .replace(/\bdtk\b/gi, "detik")
+    .replace(/\bmnt\b/gi, "menit")
+    .replace(/\bmgg\b/gi, "minggu")
+    .replace(/\bbln\b/gi, "bulan")
+    .replace(/\bthn\b/gi, "tahun");
+  // Crypto & trading terms
+  out = out
+    .replace(/\bBTC\b/g, "Bitcoin")
+    .replace(/\bETH\b/g, "Ethereum")
+    .replace(/\bSOL\b/g, "Solana")
+    .replace(/\bUSD\b/g, "dolar AS")
+    .replace(/\bIDR\b/g, "rupiah")
+    .replace(/\bSL\b/g, "stop loss")
+    .replace(/\bTP\b/g, "take profit")
+    .replace(/\bRR\b/g, "risk reward")
+    .replace(/\bBOS\b/g, "break of structure")
+    .replace(/\bCHoCH\b|\bCHOCH\b/g, "change of character")
+    .replace(/\bFVG\b/g, "fair value gap")
+    .replace(/\bHTF\b/g, "higher timeframe")
+    .replace(/\bLTF\b/g, "lower timeframe")
+    .replace(/\bTF\b/g, "timeframe")
+    .replace(/\bATH\b/g, "all time high")
+    .replace(/\bATL\b/g, "all time low");
+  // Symbols
+  out = out
+    .replace(/\s*&\s*/g, " dan ")
+    .replace(/\s*→\s*/g, " menuju ")
+    .replace(/±/g, " kurang lebih ")
+    .replace(/≈/g, " sekitar ")
+    .replace(/×/g, " kali ")
+    .replace(/≥/g, " lebih dari sama dengan ")
+    .replace(/≤/g, " kurang dari sama dengan ")
+    .replace(/([A-Za-z]{2,})\/([A-Za-z]{2,})/g, "$1 atau $2");
+  return out.replace(/\s+/g, " ").trim();
+}
 function _splitSpeechChunks(text, maxLen = 175) {
   const clean = String(text || "").replace(/\s+/g, " ").trim();
   if (!clean) return [];
-  const sentences = clean.match(/[^.!?]+[.!?]*|[^.!?]+$/g) || [clean];
+  // Protect dots inside numbers & abbreviations so sentences never split inside $1.500 or mis.
+  const shielded = clean
+    .replace(/(\d)\.(\d)/g, "$1\u0007$2")
+    .replace(/\b(mis|cth|dll|dst|dsb|tgl|vol|no|s\.d|dr|rp)\./gi, "$1\u0007")
+    .replace(/(\b\d{1,2})\.(\s+[A-Z])/g, "$1\u0007$2");
+  const rawSentences = shielded.split(/(?<=[.!?])\s+/).map(x => x.replace(/\u0007/g, ".").trim()).filter(Boolean);
+  const sentences = rawSentences.length ? rawSentences : [clean];
   const chunks = [];
   let buf = "";
   for (const s of sentences) {
@@ -5146,50 +5342,185 @@ function _splitSpeechChunks(text, maxLen = 175) {
     }
   }
   if (buf) chunks.push(buf);
-  return chunks.slice(0, 12);
+  return chunks;
+}
+let _ttsActiveObjUrl = null;
+let _ttsPrefetch = null; // { url, ctrl, promise }
+function _revokeActiveObjUrl() {
+  if (_ttsActiveObjUrl) {
+    try { URL.revokeObjectURL(_ttsActiveObjUrl); } catch {}
+    _ttsActiveObjUrl = null;
+  }
+}
+function _clearTtsPrefetch() {
+  if (_ttsPrefetch) {
+    try { if (_ttsPrefetch.ctrl) _ttsPrefetch.ctrl.abort(); } catch {}
+    _ttsPrefetch = null;
+  }
+}
+function _splitNormalizedSafe(text, maxLen) {
+  const s = String(text || "").replace(/\s+/g, " ").trim();
+  if (!s) return [];
+  if (s.length <= maxLen) return [s];
+  const words = s.split(" ");
+  const out = [];
+  let buf = "";
+  for (const w of words) {
+    if ((buf + " " + w).trim().length <= maxLen) {
+      buf = (buf + " " + w).trim();
+    } else {
+      if (buf) out.push(buf);
+      buf = w.length > maxLen ? w.slice(0, maxLen) : w;
+    }
+  }
+  if (buf) out.push(buf);
+  return out;
+}
+function _buildTtsUrl(prov, text) {
+  return prov === "edge"
+    ? `/api/tts_edge?voice=${encodeURIComponent(_getVoiceEdgeVoice())}&q=${encodeURIComponent(text)}`
+    : `/api/tts?tl=id&q=${encodeURIComponent(text)}`;
+}
+function _startTtsPrefetch(url) {
+  if (!url) return;
+  if (_ttsPrefetch && _ttsPrefetch.url === url) return;
+  _clearTtsPrefetch();
+  const ctrl = new AbortController();
+  const promise = fetch(url, { signal: ctrl.signal, cache: "no-store" })
+    .then(r => (r.ok ? r.blob() : null))
+    .catch(() => null);
+  _ttsPrefetch = { url, ctrl, promise };
+}
+function _consumeTtsPrefetch(url) {
+  if (_ttsPrefetch && _ttsPrefetch.url === url) {
+    const p = _ttsPrefetch.promise;
+    _ttsPrefetch = null;
+    return p;
+  }
+  return null;
 }
 function _stopVoiceTTS() {
   _ttsRunId++;
   _voiceSpeaking = false;
+  _clearTtsWatchdog();
+  _clearTtsPrefetch();
   if (_ttsRafId) { cancelAnimationFrame(_ttsRafId); _ttsRafId = 0; }
   if (_activeTtsAudio) {
     try { _activeTtsAudio.pause(); _activeTtsAudio.src = ""; } catch {}
     _activeTtsAudio = null;
   }
+  _revokeActiveObjUrl();
   try { if ("speechSynthesis" in window) window.speechSynthesis.cancel(); } catch {}
   _clearTtsHighlight();
   if (micBtn) micBtn.classList.remove("speaking");
 }
-function _playGoogleTts(spokenText, onDone, onFail, targetEl = null, providerMode = "google") {
-  const isEdge = providerMode === "edge";
-  const chunks = _splitSpeechChunks(spokenText, isEdge ? 380 : 175);
+function _playGoogleTts(spokenText, onDone, onFail, targetEl = null, providerMode = "edge") {
+  // Unified chunk-resuming TTS player with watchdog timeout + 60s cooldown failover
+  const chunks = _splitSpeechChunks(spokenText, 175);
   if (!chunks.length) { if (onDone) onDone(); return; }
   const runId = ++_ttsRunId;
   const hlState = targetEl ? _prepareTtsDom(targetEl) : null;
+  const chain = _getTtsChain(providerMode);
   let i = 0;
-  const playNext = () => {
+  let lastRange = null;
+
+  const pickNextRemote = (failedSet) => {
+    for (const p of chain) {
+      if (p === "browser") continue;
+      if (failedSet.has(p)) continue;
+      if (_isTtsUsable(p)) return p;
+    }
+    return null;
+  };
+
+  const _getNextPrefetchUrl = (prov, chunkIdx, subParts, subIdx) => {
+    const maxApiLen = prov === "edge" ? 580 : 195;
+    if (subIdx + 1 < subParts.length) {
+      return _buildTtsUrl(prov, subParts[subIdx + 1]);
+    }
+    if (chunkIdx + 1 < chunks.length) {
+      const nextNorm = _normalizeForSpeechId(chunks[chunkIdx + 1]) || chunks[chunkIdx + 1];
+      const nextParts = _splitNormalizedSafe(nextNorm, maxApiLen);
+      if (nextParts.length) return _buildTtsUrl(prov, nextParts[0]);
+    }
+    return null;
+  };
+
+  const playChunk = (chunkIdx, failedSet, subIdx = 0) => {
     if (runId !== _ttsRunId) return;
+    _clearTtsWatchdog();
     if (_ttsRafId) { cancelAnimationFrame(_ttsRafId); _ttsRafId = 0; }
-    if (i >= chunks.length) {
+    if (chunkIdx >= chunks.length) {
+      _clearTtsPrefetch();
+      _revokeActiveObjUrl();
       _activeTtsAudio = null;
       _clearTtsHighlight();
       if (onDone) onDone();
       return;
     }
-    const chunkText = chunks[i++];
-    const range = hlState ? _findChunkTokenRange(hlState, chunkText) : null;
-    if (hlState) _setActiveSentenceRange(hlState, range);
-    const url = isEdge
-      ? `/api/tts_edge?voice=${encodeURIComponent(_getVoiceEdgeVoice())}&q=${encodeURIComponent(chunkText)}`
-      : `/api/tts?tl=id&q=${encodeURIComponent(chunkText)}`;
-    const audio = new Audio(url);
+    const rawChunk = chunks[chunkIdx];
+    const range = (failedSet.size === 0 && subIdx === 0)
+      ? (hlState ? _findChunkTokenRange(hlState, rawChunk) : null)
+      : lastRange;
+    lastRange = range;
+    if (hlState && failedSet.size === 0 && subIdx === 0) _setActiveSentenceRange(hlState, range);
+
+    const prov = pickNextRemote(failedSet);
+    if (!prov) {
+      const remText = chunks.slice(chunkIdx).join(" ");
+      _clearTtsPrefetch();
+      _revokeActiveObjUrl();
+      _activeTtsAudio = null;
+      if (targetEl) {
+        statusLine.textContent = "Semua TTS online macet, lanjut pakai Browser Lokal...";
+        _speakBrowserFallback(remText, onDone, targetEl);
+      } else {
+        _clearTtsHighlight();
+        if (onFail) onFail(remText);
+      }
+      return;
+    }
+
+    const isEdge = prov === "edge";
+    if (failedSet.size > 0 && targetEl) {
+      statusLine.textContent = `TTS pindah otomatis ke ${_ttsProvLabel(prov)} (${_getVoicePlaybackRate()}x)... klik mic untuk berhenti`;
+    }
+    const maxApiLen = isEdge ? 580 : 195;
+    const normFull = _normalizeForSpeechId(rawChunk) || rawChunk;
+    const subParts = _splitNormalizedSafe(normFull, maxApiLen);
+    if (!subParts.length) {
+      playChunk(chunkIdx + 1, new Set(), 0);
+      return;
+    }
+    const safeSubIdx = Math.min(subIdx, subParts.length - 1);
+    const url = _buildTtsUrl(prov, subParts[safeSubIdx]);
+    const totalSubs = subParts.length;
+
+    let failedOnce = false;
+    const audio = new Audio();
     _activeTtsAudio = audio;
     audio.volume = Math.max(0, Math.min(1, (Number(voiceConfig.volume) || 0) / 100));
-    const rate = _getVoicePlaybackRate();
-    audio.playbackRate = rate;
+    audio.playbackRate = _getVoicePlaybackRate();
     try { audio.preservesPitch = true; } catch {}
     try { audio.webkitPreservesPitch = true; } catch {}
     try { audio.mozPreservesPitch = true; } catch {}
+
+    const handleChunkFail = () => {
+      if (failedOnce || runId !== _ttsRunId) return;
+      failedOnce = true;
+      _clearTtsWatchdog();
+      _clearTtsPrefetch();
+      if (_ttsRafId) { cancelAnimationFrame(_ttsRafId); _ttsRafId = 0; }
+      try { audio.pause(); audio.src = ""; } catch {}
+      _revokeActiveObjUrl();
+      if (_activeTtsAudio === audio) _activeTtsAudio = null;
+      _markTtsFailed(prov);
+      failedSet.add(prov);
+      playChunk(chunkIdx, failedSet, 0);
+    };
+
+    _ttsWatchdogTimer = setTimeout(handleChunkFail, TTS_LOAD_TIMEOUT_MS);
+
     const tick = () => {
       if (runId !== _ttsRunId || _activeTtsAudio !== audio) return;
       if (hlState && range) {
@@ -5197,39 +5528,60 @@ function _playGoogleTts(spokenText, onDone, onFail, targetEl = null, providerMod
         const off = _normalizeLineOffset(voiceConfig.lineOffsetSec);
         if (Number.isFinite(dur) && dur > 0) {
           const eff = Math.max(0, (audio.currentTime || 0) + off);
-          _paintActiveSentenceProgress(hlState, range, eff / dur);
+          const subProg = Math.max(0, Math.min(1, eff / dur));
+          _paintActiveSentenceProgress(hlState, range, (safeSubIdx + subProg) / totalSubs);
         }
       }
       _ttsRafId = requestAnimationFrame(tick);
     };
     audio.onplaying = () => {
       if (runId !== _ttsRunId) return;
+      _clearTtsWatchdog();
       if (_ttsRafId) cancelAnimationFrame(_ttsRafId);
       _ttsRafId = requestAnimationFrame(tick);
+      const nextUrl = _getNextPrefetchUrl(prov, chunkIdx, subParts, safeSubIdx);
+      if (nextUrl) _startTtsPrefetch(nextUrl);
     };
     audio.onended = () => {
-      if (hlState && range) _paintActiveSentenceProgress(hlState, range, 1);
-      playNext();
+      if (runId !== _ttsRunId || failedOnce) return;
+      _clearTtsWatchdog();
+      _revokeActiveObjUrl();
+      if (hlState && range) _paintActiveSentenceProgress(hlState, range, (safeSubIdx + 1) / totalSubs);
+      if (safeSubIdx + 1 < totalSubs) {
+        playChunk(chunkIdx, failedSet, safeSubIdx + 1);
+      } else {
+        i = chunkIdx + 1;
+        playChunk(i, new Set(), 0);
+      }
     };
-    audio.onerror = () => {
-      if (runId !== _ttsRunId) return;
-      if (_ttsRafId) { cancelAnimationFrame(_ttsRafId); _ttsRafId = 0; }
-      _activeTtsAudio = null;
-      _clearTtsHighlight();
-      if (onFail) onFail();
+    audio.onerror = handleChunkFail;
+
+    const startWithSrc = (srcUrl, isObjUrl) => {
+      if (runId !== _ttsRunId || failedOnce) {
+        if (isObjUrl) { try { URL.revokeObjectURL(srcUrl); } catch {} }
+        return;
+      }
+      _revokeActiveObjUrl();
+      if (isObjUrl) _ttsActiveObjUrl = srcUrl;
+      audio.src = srcUrl;
+      audio.playbackRate = _getVoicePlaybackRate();
+      const p = audio.play();
+      if (p && typeof p.catch === "function") p.catch(handleChunkFail);
     };
-    const p = audio.play();
-    if (p && typeof p.catch === "function") {
-      p.catch(() => {
-        if (runId !== _ttsRunId) return;
-        if (_ttsRafId) { cancelAnimationFrame(_ttsRafId); _ttsRafId = 0; }
-        _activeTtsAudio = null;
-        _clearTtsHighlight();
-        if (onFail) onFail();
+
+    const prefetched = _consumeTtsPrefetch(url);
+    if (prefetched) {
+      prefetched.then(blob => {
+        if (runId !== _ttsRunId || failedOnce) return;
+        if (blob && blob.size > 0) startWithSrc(URL.createObjectURL(blob), true);
+        else startWithSrc(url, false);
       });
+    } else {
+      startWithSrc(url, false);
     }
   };
-  playNext();
+
+  playChunk(0, new Set(), 0);
 }
 let _voiceSendTimer = null;
 function _clearVoiceSendTimer() {
@@ -5272,7 +5624,7 @@ function _speakBrowserFallback(spoken, onFinish, targetEl = null) {
   }
   try {
     window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(spoken);
+    const u = new SpeechSynthesisUtterance(_normalizeForSpeechId(spoken) || spoken);
     u.lang = info.best ? info.best.lang : "id-ID";
     u.rate = _getVoicePlaybackRate();
     u.volume = Math.max(0, Math.min(1, (Number(voiceConfig.volume) || 0) / 100));
@@ -5336,41 +5688,17 @@ function _speakVoiceLoopReply(replyMd, targetEl = null) {
     _speakBrowserFallback(spoken, finish, targetEl);
     return;
   }
-  if (prov === "edge") {
-    statusLine.textContent = `Membacakan jawaban · Edge TTS ${_edgeVoiceShortLabel()} (${rate}x · vol ${voiceConfig.volume}%)... klik mic untuk berhenti`;
-    _playGoogleTts(
-      spoken,
-      finish,
-      () => {
-        if (!_voiceLoopActive) return;
-        statusLine.textContent = "Edge TTS gagal/belum terpasang, beralih ke Google Translate...";
-        _playGoogleTts(
-          spoken,
-          finish,
-          () => {
-            if (!_voiceLoopActive) return;
-            statusLine.textContent = "Google TTS tidak terjangkau, beralih ke TTS browser...";
-            _speakBrowserFallback(spoken, finish, targetEl);
-          },
-          targetEl,
-          "google"
-        );
-      },
-      targetEl,
-      "edge"
-    );
-    return;
-  }
-  statusLine.textContent = `Membacakan jawaban · Google TTS (${rate}x · vol ${voiceConfig.volume}%)... klik mic untuk berhenti`;
+  statusLine.textContent = `Membacakan jawaban · ${_ttsProvLabel(prov)} (${rate}x · vol ${voiceConfig.volume}%)... klik mic untuk berhenti`;
   _playGoogleTts(
     spoken,
     finish,
-    () => {
+    (remText) => {
       if (!_voiceLoopActive) return;
-      statusLine.textContent = "Google TTS tidak terjangkau, beralih ke TTS browser...";
-      _speakBrowserFallback(spoken, finish, targetEl);
+      statusLine.textContent = "Semua TTS online macet, beralih ke Browser Lokal...";
+      _speakBrowserFallback(remText || spoken, finish, targetEl);
     },
-    targetEl
+    targetEl,
+    prov
   );
 }
 function _handleVoiceTranscript(txt) {
@@ -7755,10 +8083,11 @@ document.addEventListener("keydown", (e) => {
   }
   if (resetBtn) {
     resetBtn.onclick = () => {
-      voiceConfig = { provider: "google", edgeVoice: "id-ID-GadisNeural", speedOffset: 0.5, volume: 100, idleTimeoutSec: 30, lineOffsetSec: 0.2 };
-      _syncVoiceProvider("google");
+      voiceConfig = { provider: "edge", edgeVoice: "id-ID-GadisNeural", speedOffset: 0.5, volume: 100, idleTimeoutSec: 30, lineOffsetSec: 0.2 };
+      _syncVoiceProvider("edge");
       _syncVoiceEdgeVoice("id-ID-GadisNeural");
-      if (veRow) veRow.style.display = "none";
+      if (veRow) veRow.style.display = "";
+      _refreshEdgeTtsStatus();
       if (vSp) vSp.value = "0.50";
       _updateSpeedLabel(0.5);
       if (vr) vr.value = 100;
@@ -7766,9 +8095,9 @@ document.addEventListener("keydown", (e) => {
       if (vi) vi.value = 30;
       if (vLo) vLo.value = "0.2";
       if (vLoH) vLoH.textContent = _formatLineOffsetHint(0.2);
-      if (vt) vt.textContent = _formatVoiceStatusText("google");
+      if (vt) vt.textContent = _formatVoiceStatusText("edge");
       updateSettingsSummaries();
-      if (vm) { vm.style.color = "var(--ok)"; vm.textContent = "Direset ke default (Google Translate · +0.50x/1.50x · vol 100% · 30 dtk)."; }
+      if (vm) { vm.style.color = "var(--ok)"; vm.textContent = "Direset ke default (Edge TTS Gadis · +0.50x/1.50x · vol 100% · 30 dtk)."; }
     };
   }
   if ("speechSynthesis" in window) {
@@ -7778,6 +8107,7 @@ document.addEventListener("keydown", (e) => {
 
 updateProjectsUI();
 updateSkillsBadge();
+if (typeof _refreshEdgeTtsStatus === "function") _refreshEdgeTtsStatus();
 initApp();
 
 (function(){
