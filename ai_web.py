@@ -2258,6 +2258,15 @@ HTML_PAGE = r"""<!doctype html>
     padding: 3px 9px; font-size: 12px; border-radius: 999px;
     background: var(--surface); border: 1px solid var(--border);
   }
+  .active-chip-bar .dd-menu {
+    left: 0; right: auto; max-width: calc(100vw - 24px);
+  }
+  @media (max-width: 640px) {
+    .active-chip-bar .dd-menu {
+      position: fixed; left: 12px; right: 12px; bottom: 112px;
+      width: auto; min-width: 0 !important; max-width: none; z-index: 80;
+    }
+  }
   .mic-btn {
     width: 34px; height: 34px; border-radius: 50%; border: none;
     background: transparent; color: var(--muted); cursor: pointer;
