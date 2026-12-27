@@ -3254,12 +3254,34 @@ HTML_PAGE = r"""<!doctype html>
       <!-- SUB: SUARA & MIKROFON -->
       <div class="set-view" id="setViewVoice">
         <div class="setting-row">
+          <label>Sumber suara AI (TTS)</label>
+          <input type="hidden" id="voiceProviderInput" value="google">
+          <div class="sk-dd-wrap" id="voiceProviderDd" style="max-width:260px">
+            <button type="button" class="sk-dd-btn" id="voiceProviderBtn" aria-haspopup="menu" aria-expanded="false" style="width:100%">
+              <span id="voiceProviderLabel">Google Translate</span><span class="chev">▾</span>
+            </button>
+            <div class="dd-menu sk-dd-menu" id="voiceProviderMenu" role="menu">
+              <button type="button" class="dd-item active" data-val="google">Google Translate</button>
+              <button type="button" class="dd-item" data-val="browser">Browser Lokal</button>
+            </div>
+          </div>
+          <span class="setting-sub">Default: Google Translate (suara perempuan natural lewat RAM, otomatis beralih ke browser jika offline).</span>
+        </div>
+        <div class="setting-row">
+          <label for="voiceSpeedOffsetInput">Tambahan kecepatan suara (+x dari normal)</label>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <input id="voiceSpeedOffsetInput" class="setting-num" type="number" min="0" max="2" step="0.5" value="0.5">
+            <span id="voiceSpeedEffective" style="font-size:12px;color:var(--muted)">+0.5x → 1.5x kecepatan asli</span>
+          </div>
+          <span class="setting-sub">0.0x = normal (1.0x asli), kelipatan 0.5x. Default: 0.5x (1.5x lebih cepat).</span>
+        </div>
+        <div class="setting-row">
           <label for="voiceVolumeRange">Volume suara AI (TTS)</label>
           <div class="voice-range-row">
             <input id="voiceVolumeRange" class="voice-range" type="range" min="0" max="100" step="5" value="100">
             <span class="voice-range-val" id="voiceVolumeVal">100%</span>
           </div>
-          <span class="setting-sub">Mengatur keras-lembutnya suara browser saat Mode Voice Loop membacakan jawaban.</span>
+          <span class="setting-sub">Mengatur keras-lembutnya suara AI saat Mode Voice Loop membacakan jawaban.</span>
         </div>
         <div class="setting-row">
           <label for="voiceIdleSecInput">Batas mati otomatis saat hening (detik)</label>
@@ -3267,7 +3289,7 @@ HTML_PAGE = r"""<!doctype html>
           <span class="setting-sub">Default: 30 detik (rentang 5 – 180 detik). Klik tombol mic kapan saja untuk mematikan manual.</span>
         </div>
         <div class="guide-box" style="margin-top:8px">
-          <h4>Status Suara Browser (TTS)</h4>
+          <h4>Status Suara (TTS)</h4>
           <p id="voiceTtsStatus" style="margin:4px 0 8px;color:var(--muted)">Memeriksa ketersediaan suara di perangkat...</p>
           <button type="button" class="mini-btn" id="voiceTestBtn">Tes Suara</button>
         </div>
@@ -4717,7 +4739,28 @@ const agentChipOff = document.getElementById("agentChipOff");
 const agentMenuPill = document.getElementById("agentMenuPill");
 let agentEnabled = false;
 let agentConfig = { maxSteps: 5, instructions: "" };
-let voiceConfig = { volume: 100, idleTimeoutSec: 30 };
+let voiceConfig = { provider: "google", speedOffset: 0.5, volume: 100, idleTimeoutSec: 30 };
+function _getVoiceProvider() {
+  return voiceConfig.provider === "browser" ? "browser" : "google";
+}
+function _normalizeSpeedOffset(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 0.5;
+  const clamped = Math.max(0, Math.min(2, n));
+  return Math.round(clamped * 2) / 2;
+}
+function _getVoicePlaybackRate() {
+  return Number((1.0 + _normalizeSpeedOffset(voiceConfig.speedOffset)).toFixed(1));
+}
+function _formatVoiceStatusText(providerOverride) {
+  const prov = providerOverride || _getVoiceProvider();
+  const info = _inspectBrowserTts();
+  const rate = _getVoicePlaybackRate();
+  if (prov === "google") {
+    return `Utama: Google Translate TTS (suara perempuan · ${rate}x). Cadangan lokal: ${info.voices.length} suara.`;
+  }
+  return `Utama: Browser Lokal (${rate}x) · ${info.text}`;
+}
 function syncModeChips(webLabelOverride = "") {
   const webOn = Boolean(webEnabled && webAvailable);
   if (webActiveChip) webActiveChip.style.display = webOn ? "inline-flex" : "none";
@@ -4865,6 +4908,11 @@ function _playGoogleTts(spokenText, onDone, onFail) {
     const audio = new Audio(url);
     _activeTtsAudio = audio;
     audio.volume = Math.max(0, Math.min(1, (Number(voiceConfig.volume) || 0) / 100));
+    const rate = _getVoicePlaybackRate();
+    audio.playbackRate = rate;
+    try { audio.preservesPitch = true; } catch {}
+    try { audio.webkitPreservesPitch = true; } catch {}
+    try { audio.mozPreservesPitch = true; } catch {}
     audio.onended = playNext;
     audio.onerror = () => {
       if (runId !== _ttsRunId) return;
@@ -4921,7 +4969,7 @@ function _speakBrowserFallback(spoken, onFinish) {
     window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(spoken);
     u.lang = info.best ? info.best.lang : "id-ID";
-    u.rate = 1.04;
+    u.rate = _getVoicePlaybackRate();
     u.volume = Math.max(0, Math.min(1, (Number(voiceConfig.volume) || 0) / 100));
     if (info.best) u.voice = info.best;
     u.onend = onFinish;
@@ -4955,7 +5003,14 @@ function _speakVoiceLoopReply(replyMd) {
   };
   _voiceSpeaking = true;
   if (micBtn) { micBtn.classList.add("speaking"); micBtn.title = "Sedang membacakan... klik untuk berhenti"; }
-  statusLine.textContent = `Membacakan jawaban · Google TTS (vol ${voiceConfig.volume}%)... klik mic untuk berhenti`;
+  const prov = _getVoiceProvider();
+  const rate = _getVoicePlaybackRate();
+  if (prov === "browser") {
+    statusLine.textContent = `Membacakan jawaban · Browser Lokal (${rate}x · vol ${voiceConfig.volume}%)... klik mic untuk berhenti`;
+    _speakBrowserFallback(spoken, finish);
+    return;
+  }
+  statusLine.textContent = `Membacakan jawaban · Google TTS (${rate}x · vol ${voiceConfig.volume}%)... klik mic untuk berhenti`;
   _playGoogleTts(
     spoken,
     finish,
@@ -6094,10 +6149,18 @@ function showSettingsView(viewId) {
     const vi = document.getElementById("voiceIdleSecInput");
     const vt = document.getElementById("voiceTtsStatus");
     const vm = document.getElementById("voiceSaveMsg");
+    const vSp = document.getElementById("voiceSpeedOffsetInput");
+    const vSpEff = document.getElementById("voiceSpeedEffective");
+    const normOff = _normalizeSpeedOffset(voiceConfig.speedOffset);
+    voiceConfig.speedOffset = normOff;
+    voiceConfig.provider = _getVoiceProvider();
+    if (typeof window._syncVoiceProvider === "function") window._syncVoiceProvider(voiceConfig.provider);
+    if (vSp) vSp.value = normOff.toFixed(1);
+    if (vSpEff) vSpEff.textContent = `+${normOff.toFixed(1)}x → ${(1 + normOff).toFixed(1)}x kecepatan asli`;
     if (vr) vr.value = voiceConfig.volume;
     if (vv) vv.textContent = `${voiceConfig.volume}%`;
     if (vi) vi.value = voiceConfig.idleTimeoutSec;
-    if (vt) vt.textContent = _inspectBrowserTts().text;
+    if (vt) vt.textContent = _formatVoiceStatusText();
     if (vm) vm.textContent = "";
   }
   if (viewId === "setViewData") dataStatusMsg.textContent = "";
@@ -6114,7 +6177,8 @@ function updateSettingsSummaries() {
     : `Kustom nonaktif · hanya default`;
   uploadSummarySub.textContent = `${uploadLimits.textMb} MB teks/kode · ${uploadLimits.binMb} MB gambar/PDF`;
   const vSub = document.getElementById("voiceSummarySub");
-  if (vSub) vSub.textContent = `Volume ${voiceConfig.volume}% · mati otomatis ${voiceConfig.idleTimeoutSec} dtk`;
+  const _pLabel = _getVoiceProvider() === "browser" ? "Browser Lokal" : "Google Translate";
+  if (vSub) vSub.textContent = `${_pLabel} · ${_getVoicePlaybackRate()}x · vol ${voiceConfig.volume}% · ${voiceConfig.idleTimeoutSec} dtk`;
   const agSub = document.getElementById("agentSummarySub");
   if (agSub) agSub.textContent = `Default ${agentConfig.maxSteps} langkah · ${(agentConfig.instructions || "").trim() ? "instruksi kustom aktif" : "aturan ReAct standar"}`;
 }
@@ -6296,8 +6360,12 @@ importFileInput.onchange = async () => {
       }
     }
     if (data.voiceConfig && typeof data.voiceConfig === "object") {
+      const vp = data.voiceConfig.provider;
+      const vs = data.voiceConfig.speedOffset;
       const vv = Number(data.voiceConfig.volume);
       const vi = Number(data.voiceConfig.idleTimeoutSec);
+      if (vp === "google" || vp === "browser") voiceConfig.provider = vp;
+      if (vs !== undefined && Number.isFinite(Number(vs))) voiceConfig.speedOffset = _normalizeSpeedOffset(vs);
       if (Number.isFinite(vv) && vv >= 0 && vv <= 100) voiceConfig.volume = Math.round(vv);
       if (Number.isFinite(vi) && vi >= 5 && vi <= 180) voiceConfig.idleTimeoutSec = Math.round(vi);
     }
@@ -7053,6 +7121,9 @@ document.addEventListener("keydown", (e) => {
 });
 
 (function(){
+  const vpEl = document.getElementById("voiceProviderInput");
+  const vSp = document.getElementById("voiceSpeedOffsetInput");
+  const vSpEff = document.getElementById("voiceSpeedEffective");
   const vr = document.getElementById("voiceVolumeRange");
   const vv = document.getElementById("voiceVolumeVal");
   const vi = document.getElementById("voiceIdleSecInput");
@@ -7061,19 +7132,76 @@ document.addEventListener("keydown", (e) => {
   const testBtn = document.getElementById("voiceTestBtn");
   const saveBtn = document.getElementById("voiceSaveBtn");
   const resetBtn = document.getElementById("voiceResetBtn");
+  const _syncVoiceProvider = _setupSkillDropdown("voiceProviderDd", "voiceProviderBtn", "voiceProviderMenu", "voiceProviderLabel", vpEl);
+  window._syncVoiceProvider = _syncVoiceProvider;
+  const _updateSpeedLabel = (off) => {
+    const norm = _normalizeSpeedOffset(off);
+    if (vSpEff) vSpEff.textContent = `+${norm.toFixed(1)}x → ${(1 + norm).toFixed(1)}x kecepatan asli`;
+    return norm;
+  };
+  document.querySelectorAll("#voiceProviderMenu .dd-item").forEach(it => {
+    it.addEventListener("click", () => {
+      const prov = (it.getAttribute("data-val") === "browser") ? "browser" : "google";
+      voiceConfig.provider = prov;
+      if (vt) vt.textContent = _formatVoiceStatusText(prov);
+    });
+  });
+  if (vSp) {
+    const onSpeedInput = () => {
+      const norm = _updateSpeedLabel(vSp.value);
+      voiceConfig.speedOffset = norm;
+      if (_activeTtsAudio) {
+        try { _activeTtsAudio.playbackRate = _getVoicePlaybackRate(); } catch {}
+      }
+      if (vt) vt.textContent = _formatVoiceStatusText();
+    };
+    vSp.addEventListener("input", onSpeedInput);
+    vSp.addEventListener("change", () => {
+      const norm = _normalizeSpeedOffset(vSp.value);
+      vSp.value = norm.toFixed(1);
+      onSpeedInput();
+    });
+  }
   if (vr && vv) {
     vr.addEventListener("input", () => {
       const val = Math.max(0, Math.min(100, parseInt(vr.value, 10) || 0));
       vv.textContent = `${val}%`;
       voiceConfig.volume = val;
+      if (_activeTtsAudio) {
+        try { _activeTtsAudio.volume = Math.max(0, Math.min(1, val / 100)); } catch {}
+      }
     });
   }
   if (testBtn) {
     testBtn.onclick = () => {
+      const prov = (vpEl && vpEl.value === "browser") ? "browser" : "google";
+      voiceConfig.provider = prov;
+      if (vSp) voiceConfig.speedOffset = _normalizeSpeedOffset(vSp.value);
+      const rate = _getVoicePlaybackRate();
       const info = _inspectBrowserTts();
-      if (vt) vt.textContent = "Utama: Google Translate TTS (suara natural) · " + info.text;
-      if (vm) { vm.style.color = "var(--ok)"; vm.textContent = `Memutar tes Google Translate TTS (volume ${voiceConfig.volume}%)...`; }
+      if (vt) vt.textContent = _formatVoiceStatusText(prov);
       _stopVoiceTTS();
+      if (prov === "browser") {
+        if (!info.voices.length) {
+          if (vm) { vm.style.color = "var(--err)"; vm.textContent = "0 suara lokal tersedia di perangkat ini."; }
+          return;
+        }
+        if (vm) { vm.style.color = "var(--ok)"; vm.textContent = `Memutar tes Browser Lokal (${rate}x · vol ${voiceConfig.volume}%)...`; }
+        try {
+          const u = new SpeechSynthesisUtterance("Halo, tes suara AI Hub Lokal dari browser lokal berhasil.");
+          u.lang = info.best ? info.best.lang : "id-ID";
+          u.rate = rate;
+          u.volume = Math.max(0, Math.min(1, (Number(voiceConfig.volume) || 0) / 100));
+          if (info.best) u.voice = info.best;
+          u.onend = () => { if (vm) { vm.style.color = "var(--ok)"; vm.textContent = "Tes suara Browser Lokal selesai."; } };
+          u.onerror = () => { if (vm) { vm.style.color = "var(--err)"; vm.textContent = "Gagal memutar suara browser lokal."; } };
+          window.speechSynthesis.speak(u);
+        } catch (e) {
+          if (vm) { vm.style.color = "var(--err)"; vm.textContent = "Gagal tes suara: " + e.message; }
+        }
+        return;
+      }
+      if (vm) { vm.style.color = "var(--ok)"; vm.textContent = `Memutar tes Google Translate TTS (${rate}x · vol ${voiceConfig.volume}%)...`; }
       _playGoogleTts(
         "Halo, tes suara AI Hub Lokal berhasil. Suara ini memakai Google Translate.",
         () => { if (vm) { vm.style.color = "var(--ok)"; vm.textContent = "Tes suara Google Translate selesai."; } },
@@ -7086,6 +7214,7 @@ document.addEventListener("keydown", (e) => {
           try {
             const u = new SpeechSynthesisUtterance("Halo, ini suara cadangan browser.");
             u.lang = info.best ? info.best.lang : "id-ID";
+            u.rate = rate;
             u.volume = Math.max(0, Math.min(1, (Number(voiceConfig.volume) || 0) / 100));
             if (info.best) u.voice = info.best;
             window.speechSynthesis.speak(u);
@@ -7098,29 +7227,42 @@ document.addEventListener("keydown", (e) => {
   }
   if (saveBtn) {
     saveBtn.onclick = () => {
+      const prov = (vpEl && vpEl.value === "browser") ? "browser" : "google";
+      const off = _normalizeSpeedOffset(vSp ? vSp.value : 0.5);
       const vol = parseInt(vr ? vr.value : "100", 10);
       const sec = parseInt(vi ? vi.value : "30", 10);
+      voiceConfig.provider = prov;
+      voiceConfig.speedOffset = off;
       voiceConfig.volume = Number.isFinite(vol) ? Math.max(0, Math.min(100, vol)) : 100;
       voiceConfig.idleTimeoutSec = Number.isFinite(sec) ? Math.max(5, Math.min(180, sec)) : 30;
+      _syncVoiceProvider(prov);
+      if (vSp) vSp.value = off.toFixed(1);
+      _updateSpeedLabel(off);
       if (vr) vr.value = voiceConfig.volume;
       if (vv) vv.textContent = `${voiceConfig.volume}%`;
       if (vi) vi.value = voiceConfig.idleTimeoutSec;
+      if (vt) vt.textContent = _formatVoiceStatusText(prov);
       updateSettingsSummaries();
-      if (vm) { vm.style.color = "var(--ok)"; vm.textContent = `Tersimpan (vol ${voiceConfig.volume}% · mati otomatis ${voiceConfig.idleTimeoutSec} dtk).`; }
+      const provLbl = prov === "browser" ? "Browser Lokal" : "Google Translate";
+      if (vm) { vm.style.color = "var(--ok)"; vm.textContent = `Tersimpan (${provLbl} · ${ _getVoicePlaybackRate() }x · vol ${voiceConfig.volume}% · ${voiceConfig.idleTimeoutSec} dtk).`; }
     };
   }
   if (resetBtn) {
     resetBtn.onclick = () => {
-      voiceConfig = { volume: 100, idleTimeoutSec: 30 };
+      voiceConfig = { provider: "google", speedOffset: 0.5, volume: 100, idleTimeoutSec: 30 };
+      _syncVoiceProvider("google");
+      if (vSp) vSp.value = "0.5";
+      _updateSpeedLabel(0.5);
       if (vr) vr.value = 100;
       if (vv) vv.textContent = "100%";
       if (vi) vi.value = 30;
+      if (vt) vt.textContent = _formatVoiceStatusText("google");
       updateSettingsSummaries();
-      if (vm) { vm.style.color = "var(--ok)"; vm.textContent = "Direset ke default (vol 100% · 30 dtk)."; }
+      if (vm) { vm.style.color = "var(--ok)"; vm.textContent = "Direset ke default (Google Translate · +0.5x/1.5x · vol 100% · 30 dtk)."; }
     };
   }
   if ("speechSynthesis" in window) {
-    try { window.speechSynthesis.onvoiceschanged = () => { if (vt) vt.textContent = _inspectBrowserTts().text; }; } catch {}
+    try { window.speechSynthesis.onvoiceschanged = () => { if (vt) vt.textContent = _formatVoiceStatusText(); }; } catch {}
   }
 })();
 
