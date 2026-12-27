@@ -3284,6 +3284,22 @@ HTML_PAGE = r"""<!doctype html>
     </div>
   </div>
 
+  <div class="modal-backdrop" id="htmlPreviewModal" aria-hidden="true">
+    <div class="modal" style="max-width:960px;width:95vw">
+      <div class="modal-head">
+        <h2>Preview Dokumen</h2>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button type="button" class="mini-btn" id="previewPrintBtn">Cetak / PDF</button>
+          <button type="button" class="mini-btn" id="previewDlBtn">Unduh .html</button>
+          <button type="button" class="mini-btn" id="previewCloseBtn">Tutup</button>
+        </div>
+      </div>
+      <div class="modal-body" style="padding:10px">
+        <iframe id="htmlPreviewFrame" class="preview-frame" sandbox="allow-same-origin allow-modals" title="Preview Dokumen HTML"></iframe>
+      </div>
+    </div>
+  </div>
+
 <script>
 const rootEl = document.documentElement;
 const msgsEl = document.getElementById("msgs");
@@ -6156,6 +6172,13 @@ document.addEventListener("keydown", (e) => {
       skillsModal.classList.remove("open");
       skillsModal.setAttribute("aria-hidden", "true");
     }
+    const _pvM = document.getElementById("htmlPreviewModal");
+    if (_pvM && _pvM.classList.contains("open")) {
+      _pvM.classList.remove("open");
+      _pvM.setAttribute("aria-hidden", "true");
+      const _pvF = document.getElementById("htmlPreviewFrame");
+      if (_pvF) _pvF.srcdoc = "";
+    }
   }
 });
 document.addEventListener("pointerdown", (e) => {
@@ -6567,21 +6590,6 @@ window.exportAiMsg = (idx, fmt) => {
   }
 };
 </script>
-<div class="modal-backdrop" id="htmlPreviewModal" aria-hidden="true">
-  <div class="modal" style="max-width:960px;width:95vw">
-    <div class="modal-head">
-      <h2>Preview Dokumen</h2>
-      <div style="display:flex;gap:8px;align-items:center">
-        <button type="button" class="mini-btn" id="previewPrintBtn">Cetak / PDF</button>
-        <button type="button" class="mini-btn" id="previewDlBtn">Unduh .html</button>
-        <button type="button" class="mini-btn" id="previewCloseBtn">Tutup</button>
-      </div>
-    </div>
-    <div class="modal-body" style="padding:10px">
-      <iframe id="htmlPreviewFrame" class="preview-frame" sandbox="allow-same-origin allow-modals" title="Preview Dokumen HTML"></iframe>
-    </div>
-  </div>
-</div>
 </body>
 </html>
 """
