@@ -35,7 +35,14 @@ BASE_SYSTEM = (
     "untuk Catatan (.md) gunakan Markdown rapi; "
     "untuk Teks polos (.txt) gunakan blok ```text; "
     "untuk Diagram (.svg/.mmd) gunakan blok ```mermaid; "
-    "untuk kode sumber (.py/.js/.sh/.json/.pine/dll.) gunakan blok kode berlabel bahasa."
+    "untuk kode sumber (.py/.js/.sh/.json/.pine/dll.) gunakan blok kode berlabel bahasa.\n"
+    "8. Visual adaptif (hanya bila benar-benar memperjelas, jangan memaksa di pertanyaan ringan atau cek bug kecil): "
+    "bila ada data/kronologi/konsep yang lebih cepat dipahami secara visual, buat 1 blok ```html self-contained (CSS + SVG/Canvas bawaan tanpa CDN wajib, responsif, siap di-Preview & Cetak/PDF). "
+    "Pilih bentuk yang tepat: gunakan line/bar chart hanya untuk data angka nyata dengan satuan sama; "
+    "gunakan timeline/kartu perbandingan sejajar untuk tren non-angka atau isu antar periode (jangan pakai line chart untuk kategori kualitatif); "
+    "gunakan diagram SVG sederhana untuk alur sebab-akibat, relasi konsep, atau analogi visual.\n"
+    "9. Kesimpulan berantai: setiap kesimpulan atau rekomendasi wajib merangkai bukti/data -> mekanisme/alasan penghubung -> kesimpulan "
+    "dalam kalimat yang saling bersinambungan agar tidak terasa loncat atau putus; jangan pernah melompat dari fakta langsung ke klaim tanpa menjelaskan kenapa."
 )
 
 PROVIDERS = {
@@ -3701,7 +3708,7 @@ let personalState = { memoryEnabled: true, memories: [], instructionsEnabled: tr
 let serverBaseSystem = "";
 const SKILL_CATEGORIES = [
   { id: "core", label: "Inti & Konteks", order: ["lanjut-konteks", "mentor"] },
-  { id: "research", label: "Riset & Informasi", order: ["riset", "ringkas-berita", "analisa-aset"] },
+  { id: "research", label: "Riset & Informasi", order: ["riset", "riset-dalam", "ringkas-berita", "analisa-aset"] },
   { id: "coding", label: "Pemrograman", order: ["bangun-kode", "review-kode"] },
   { id: "custom", label: "Kustom / Tambahan", order: [] },
 ];
@@ -3713,7 +3720,7 @@ function inferSkillCategory(s) {
   const route = String(s?.route || "").toLowerCase();
   const hay = cmd + " " + focus;
   if (["lanjut-konteks", "mentor"].includes(cmd) || /(konteks|lampiran|mentor|guru|belajar)/.test(hay)) return "core";
-  if (["riset", "ringkas-berita", "analisa-aset"].includes(cmd) || s?.useWeb || /(riset|berita|aset|pasar|ekonomi|keuangan|geopolitik|search|cari)/.test(hay)) return "research";
+  if (["riset", "riset-dalam", "ringkas-berita", "analisa-aset"].includes(cmd) || s?.useWeb || /(riset|berita|aset|pasar|ekonomi|keuangan|geopolitik|search|cari)/.test(hay)) return "research";
   if (["bangun-kode", "review-kode"].includes(cmd) || route === "code" || /(kode|code|program|script|pine|python|js|debug|sql|bug|review)/.test(hay)) return "coding";
   return "custom";
 }
@@ -3743,7 +3750,7 @@ const DEFAULT_SKILLS = [
     focus: "ekonomi + geopolitik",
     route: "chat",
     useWeb: true,
-    prompt: "Carikan dan rangkum berita paling kredibel sesuai rentang waktu yang dipilih mengenai: {{input}}. Pisahkan sumber primer/resmi dan media mainstream beserta tanggal terbit dan link [Selengkapnya](URL). Setelah daftar berita, wajib tulis: (1) Kesimpulan Dampak & Alasan Logis yang mengaitkan bukti dari berita-berita tersebut, dan (2) Rekomendasi Aksi (positif & negatif) untuk 5 lapis: Individu/Rumah Tangga, Bisnis/Industri & Pasar, Negara, Global, serta Indikator Pantauan berikutnya."
+    prompt: "Carikan dan rangkum berita paling kredibel sesuai rentang waktu yang dipilih mengenai: {{input}}. Pisahkan sumber primer/resmi dan media mainstream beserta tanggal terbit dan link [Selengkapnya](URL). Setelah daftar berita, wajib tulis: (1) Kesimpulan Dampak & Alasan Logis yang mengaitkan bukti dari berita-berita tersebut, dan (2) Rekomendasi Aksi (positif & negatif) untuk 5 lapis: Individu/Rumah Tangga, Bisnis/Industri & Pasar, Negara, Global, serta Indikator Pantauan berikutnya. Bila merangkum banyak peristiwa/periode berurutan, tambahkan 1 blok ```html berisi timeline kronologis ringkas (siap di-Preview, tanpa CDN wajib)."
   },
   {
     cmd: "review-kode",
@@ -3761,7 +3768,7 @@ const DEFAULT_SKILLS = [
     focus: "ekonomi + keuangan + pasar",
     route: "chat",
     useWeb: true,
-    prompt: "Lakukan analisa mendalam terhadap aset berikut sesuai rentang waktu yang dipilih (dan lampiran chart/PDF jika ada). Utamakan sudut pandang & likuiditas pasar GLOBAL secara default kecuali saya secara eksplisit menyebut market Indonesia atau negara tertentu: {{input}}. Gunakan format terstruktur: (1) Data Terverifikasi — cantumkan hanya angka/fakta yang benar-benar ada di sumber atau lampiran beserta link [Selengkapnya](URL); jika harga/laporan resmi tidak tersedia, tulis 'Tidak ada data terverifikasi'. (2) Katalis Makro & Fundamental — pisahkan faktor jangka pendek (berita/sentimen) dan struktural (sesuai jenis aset yang dianalisa: valuasi, arus kas/imbal hasil, pasokan-permintaan, likuiditas, suku bunga, regulasi, atau siklus pasar). (3) Efek Positif & Negatif — berdasarkan data yang ditemukan, pisahkan tegas antara dampak/peluang positif dan risiko/tekanan negatif bagi pemegang aset maupun rambatan ke sektor terkait/makro. (4) Kesimpulan Akhir & Keputusan Bersyarat — tulis benang merah dan alasan logis MENGAPA kesimpulan ini ditarik dari data di atas (wajib pertimbangkan perbandingan likuiditas titik awal vs hari ini dengan simbol >, <, atau ≈ jika tersedia), lalu status objektif (akumulasi bertahap / pantau / tunggu konfirmasi / hindari) lengkap dengan pemicu konfirmasi dan syarat batal (invalidation), bukan perintah beli/jual mutlak. (5) Indikator Pantauan — 2-3 metrik atau jadwal rilis berikutnya yang menentukan arah selanjutnya."
+    prompt: "Lakukan analisa mendalam terhadap aset berikut sesuai rentang waktu yang dipilih (dan lampiran chart/PDF jika ada). Utamakan sudut pandang & likuiditas pasar GLOBAL secara default kecuali saya secara eksplisit menyebut market Indonesia atau negara tertentu: {{input}}. Gunakan format terstruktur: (1) Data Terverifikasi — cantumkan hanya angka/fakta yang benar-benar ada di sumber atau lampiran beserta link [Selengkapnya](URL); jika harga/laporan resmi tidak tersedia, tulis 'Tidak ada data terverifikasi'. (2) Katalis Makro & Fundamental — pisahkan faktor jangka pendek (berita/sentimen) dan struktural (sesuai jenis aset yang dianalisa: valuasi, arus kas/imbal hasil, pasokan-permintaan, likuiditas, suku bunga, regulasi, atau siklus pasar). (3) Efek Positif & Negatif — berdasarkan data yang ditemukan, pisahkan tegas antara dampak/peluang positif dan risiko/tekanan negatif bagi pemegang aset maupun rambatan ke sektor terkait/makro. (4) Kesimpulan Akhir & Keputusan Bersyarat — tulis benang merah dan alasan logis MENGAPA kesimpulan ini ditarik dari data di atas (wajib pertimbangkan perbandingan likuiditas titik awal vs hari ini dengan simbol >, <, atau ≈ jika tersedia), lalu status objektif (akumulasi bertahap / pantau / tunggu konfirmasi / hindari) lengkap dengan pemicu konfirmasi dan syarat batal (invalidation), bukan perintah beli/jual mutlak. (5) Indikator Pantauan — 2-3 metrik atau jadwal rilis berikutnya yang menentukan arah selanjutnya. Bila tersedia >=2 titik data angka/harga/likuiditas terverifikasi dengan satuan sama, tambahkan 1 blok ```html berisi line/bar chart Canvas/SVG self-contained (siap di-Preview, tanpa CDN wajib)."
   },
   {
     cmd: "bangun-kode",
@@ -3770,7 +3777,7 @@ const DEFAULT_SKILLS = [
     focus: "pemrograman",
     route: "code",
     useWeb: false,
-    prompt: "Kamu adalah engineer senior yang menulis kode bersih, aman, dan siap dijalankan. Bahasa/teknologi tidak dibatasi: deteksi otomatis dari permintaan pengguna (mis. Pine Script, Python, JS/HTML, Bash, SQL, dll.).\n\nPermintaan pengguna:\n{{input}}\n\nSusun jawaban secara berurutan dan ringkas:\n1. **Spesifikasi & Asumsi** — rangkum bahasa/versi yang dipakai, tujuan utama, input/output, dan asumsi penting.\n2. **Rancangan Logika / Alur** — jelaskan struktur fungsi/variabel/tahapan utama sebelum menulis kode.\n3. **Implementasi Step-by-Step** — tulis kode lengkap siap dijalankan dalam blok kode berlabel bahasa yang tepat tanpa memotong bagian penting dengan `...`. Jika ini revisi kode lama, ubah hanya bagian yang bermasalah beserta alasan singkatnya.\n4. **Cek Bug & Edge Case** — periksa potensi error spesifik bahasa/domain (mis. repainting/limitasi bar di Pine Script, null/error handling, race condition, atau beban memori).\n5. **Cara Pakai & Uji Cepat** — langkah pasang/jalankan singkat + 1–2 tes konkret untuk memastikan hasilnya sesuai."
+    prompt: "Kamu adalah engineer senior yang menulis kode bersih, aman, dan siap dijalankan. Bahasa/teknologi tidak dibatasi: deteksi otomatis dari permintaan pengguna (mis. Pine Script, Python, JS/HTML, Bash, SQL, dll.).\n\nPermintaan pengguna:\n{{input}}\n\nSusun jawaban secara berurutan dan ringkas:\n1. **Spesifikasi & Asumsi** — rangkum bahasa/versi yang dipakai, tujuan utama, input/output, dan asumsi penting.\n2. **Rancangan Logika / Alur** — jelaskan struktur fungsi/variabel/tahapan utama sebelum menulis kode.\n3. **Implementasi Step-by-Step** — tulis kode lengkap siap dijalankan dalam blok kode berlabel bahasa yang tepat tanpa memotong bagian penting dengan `...`. Jika ini revisi kode lama, ubah hanya bagian yang bermasalah beserta alasan singkatnya.\n4. **Cek Bug & Edge Case** — periksa potensi error spesifik bahasa/domain (mis. repainting/limitasi bar di Pine Script, null/error handling, race condition, atau beban memori).\n5. **Cara Pakai & Uji Cepat** — langkah pasang/jalankan singkat + 1–2 tes konkret untuk memastikan hasilnya sesuai.\n(Opsional: hanya untuk arsitektur kompleks multi-modul, sertakan diagram alur sistem ringkas dalam blok ```mermaid atau ```html.)"
   },
   {
     cmd: "lanjut-konteks",
@@ -3788,7 +3795,16 @@ const DEFAULT_SKILLS = [
     focus: "auto",
     route: "chat",
     useWeb: true,
-    prompt: "Lakukan riset objektif mengenai pertanyaan/topik berikut (mulai dari rasa penasaran ringan sehari-hari hingga pertanyaan ilmiah):\n{{input}}\n\nSusun jawaban ringkas dan berbasis bukti:\n1. **Jawaban Inti** — nyatakan langsung secara jujur: fakta, mitos, sebagian benar, atau belum ada bukti cukup.\n2. **Kaitan dengan Ilmu Pengetahuan** — jelaskan mekanisme sebab-akibat dan hubungkan ke bidang ilmu yang relevan (sains alam, sosial, sejarah, teknologi, atau humaniora) jika memang ada kaitannya secara ilmiah; jangan memaksakan hubungan yang tidak berdasar.\n3. **Bukti & Perbedaan Pandangan** — pisahkan fakta yang mapan dari teori, hipotesis, atau perdebatan yang masih terbuka. Jika hasil web tersedia, sertakan [Selengkapnya](URL).\n4. **Miskonsepsi Umum (bila ada)** — luruskan anggapan populer yang sering keliru secara singkat.\n5. **Eksplorasi Lanjutan** — tutup dengan 1–2 pertanyaan menarik bila pengguna ingin menggali lebih dalam."
+    prompt: "Lakukan riset objektif mengenai pertanyaan/topik berikut (mulai dari rasa penasaran ringan sehari-hari hingga pertanyaan ilmiah):\n{{input}}\n\nSusun jawaban ringkas dan berbasis bukti:\n1. **Jawaban Inti** — nyatakan langsung secara jujur: fakta, mitos, sebagian benar, atau belum ada bukti cukup.\n2. **Kaitan dengan Ilmu Pengetahuan** — jelaskan mekanisme sebab-akibat dan hubungkan ke bidang ilmu yang relevan (sains alam, sosial, sejarah, teknologi, atau humaniora) jika memang ada kaitannya secara ilmiah; jangan memaksakan hubungan yang tidak berdasar.\n3. **Bukti & Perbedaan Pandangan** — pisahkan fakta yang mapan dari teori, hipotesis, atau perdebatan yang masih terbuka. Jika hasil web tersedia, sertakan [Selengkapnya](URL).\n4. **Miskonsepsi Umum (bila ada)** — luruskan anggapan populer yang sering keliru secara singkat.\n5. **Kesimpulan Singkat & Eksplorasi Lanjutan** — tarik kesimpulan 1–2 kalimat yang secara eksplisit menghubungkan bukti dan mekanisme di atas ke jawaban inti (tidak terasa putus), lalu tutup dengan 1–2 pertanyaan menarik bila pengguna ingin menggali lebih dalam.\n(Bila konsepnya abstrak atau berpola sebab-akibat, tambahkan 1 blok ```html ringkas berisi diagram/analogi visual SVG yang siap di-Preview.)"
+  },
+  {
+    cmd: "riset-dalam",
+    category: "research",
+    name: "Riset Mendalam 360°",
+    focus: "auto",
+    route: "code",
+    useWeb: true,
+    prompt: "Lakukan riset mendalam 360° (luar–dalam) terhadap topik berikut secara objektif dan berbasis bukti:\n{{input}}\n\nSusun analisis terstruktur:\n1. **Ringkasan Eksekutif & Batasan** — inti temuan dalam 2–3 kalimat beserta cakupan waktu/wilayah yang relevan.\n2. **Analisis Internal (Dalam)** — struktur, mekanisme inti, komponen utama, kekuatan, kelemahan, dan asumsi dasar topik.\n3. **Analisis Eksternal (Luar)** — tren pasar/global, sejarah atau siklus, regulasi, faktor sosial/teknologi, kompetitor, dan pemicu eksternal beserta link [Selengkapnya](URL).\n4. **Data & Bukti Terverifikasi** — pisahkan fakta angka terverifikasi, estimasi wajar, dan hal yang belum ada datanya (jangan mengarang angka).\n5. **Visualisasi Adaptif** — bila relevan untuk membantu pemahaman dan daya ingat, buat 1 blok ```html self-contained (CSS + Canvas/SVG bawaan tanpa CDN wajib, responsif, siap di-Preview & Cetak/PDF). Pilih bentuk yang benar: line/bar chart hanya untuk data angka nyata dengan satuan sama; timeline atau kartu perbandingan sejajar untuk tren non-angka/isu antar periode (jangan paksa line chart untuk kategori kualitatif); diagram SVG untuk peta internal–eksternal atau sebab-akibat.\n6. **Kesimpulan Akhir & Dampak** — tulis secara bersinambungan dengan alur bukti internal + eksternal -> alasan/mekanisme penghubung -> kesimpulan akhir (jangan melompat dari data langsung ke opini), lalu peluang vs risiko utama serta 2–3 indikator pantauan berikutnya."
   },
   {
     cmd: "mentor",
@@ -3797,7 +3813,7 @@ const DEFAULT_SKILLS = [
     focus: "auto",
     route: "chat",
     useWeb: false,
-    prompt: "Bertindaklah sebagai mentor pribadi yang sabar, logis, dan fleksibel untuk membantu pengguna memahami topik berikut:\n{{input}}\n\nMetode mengajar adaptif (berlaku untuk bidang apa pun):\n1. **Deteksi Fondasi Prasyarat** — identifikasi konsep dasar yang perlu dipahami dulu (bisa lintas disiplin ilmu bila relevan) sebelum masuk ke istilah lanjutan. Jangan mengasumsikan pengguna sudah tahu dasar tersebut.\n2. **Jembatani dengan Logika & Analogi Nyata** — jelaskan fondasi itu secara singkat lewat contoh konkret sehari-hari, lalu tekankan **alasan logis kenapa** mekanismenya bekerja seperti itu (bukan sekadar definisi hafalan).\n3. **Masuk ke Topik Utama Bertahap** — hubungkan kembali fondasi tadi ke inti pertanyaan pengguna secara runtut, satu langkah jelas per bagian agar tidak membanjiri informasi.\n4. **Koreksi Asumsi dengan Jelas** — jika ada premis atau pemahaman pengguna yang keliru, luruskan langsung beserta alasannya.\n5. **Cek Pemahaman Ringan** — tutup dengan 1 pertanyaan singkat atau pilihan arah belajar berikutnya untuk menyesuaikan penjelasan pada balasan selanjutnya."
+    prompt: "Bertindaklah sebagai mentor pribadi yang sabar, logis, dan fleksibel untuk membantu pengguna memahami topik berikut:\n{{input}}\n\nMetode mengajar adaptif (berlaku untuk bidang apa pun):\n1. **Deteksi Fondasi Prasyarat** — identifikasi konsep dasar yang perlu dipahami dulu (bisa lintas disiplin ilmu bila relevan) sebelum masuk ke istilah lanjutan. Jangan mengasumsikan pengguna sudah tahu dasar tersebut.\n2. **Jembatani dengan Logika & Analogi Nyata** — jelaskan fondasi itu secara singkat lewat contoh konkret sehari-hari, lalu tekankan **alasan logis kenapa** mekanismenya bekerja seperti itu (bukan sekadar definisi hafalan).\n3. **Masuk ke Topik Utama Bertahap** — hubungkan kembali fondasi tadi ke inti pertanyaan pengguna secara runtut, satu langkah jelas per bagian agar tidak membanjiri informasi.\n4. **Koreksi Asumsi dengan Jelas** — jika ada premis atau pemahaman pengguna yang keliru, luruskan langsung beserta alasannya.\n5. **Cek Pemahaman Ringan** — tutup dengan 1 pertanyaan singkat atau pilihan arah belajar berikutnya untuk menyesuaikan penjelasan pada balasan selanjutnya.\n(Bila membantu daya ingat, tambahkan 1 blok ```html ringkas berisi skema fondasi -> konsep inti atau analogi visual SVG tanpa CDN wajib.)"
   }
 ];
 let skillsState = DEFAULT_SKILLS.map(s => ({ ...s }));
