@@ -1800,7 +1800,26 @@ HTML_PAGE = r"""<!doctype html>
   .slash-pop {
     display: none; position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: 25;
     background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
-    padding: 6px; box-shadow: 0 12px 28px rgba(0,0,0,.22); max-height: 220px; overflow-y: auto;
+    padding: 6px; box-shadow: 0 12px 28px rgba(0,0,0,.22); max-height: 300px; overflow-y: auto;
+  }
+  .slash-group-label {
+    font-size: 10.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
+    color: var(--muted); padding: 7px 10px 3px; user-select: none;
+  }
+  .slash-group-label:not(:first-child) {
+    border-top: 1px solid var(--border); margin-top: 4px; padding-top: 8px;
+  }
+  .skill-group-head {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
+    color: var(--muted); margin: 14px 2px 7px; padding-bottom: 4px;
+    border-bottom: 1px solid var(--border);
+  }
+  .skill-group-head:first-child { margin-top: 4px; }
+  .skill-group-count {
+    font-size: 10.5px; font-weight: 600; color: var(--muted);
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 999px; padding: 0 7px;
   }
   .slash-pop.open { display: block; animation: modalIn .16s cubic-bezier(.22,1,.36,1); }
   .slash-item {
@@ -2872,6 +2891,13 @@ HTML_PAGE = r"""<!doctype html>
             <option value="NVIDIA">NVIDIA</option>
             <option value="OpenRouter">OpenRouter</option>
           </select>
+          <select id="skCategory" class="route" style="margin:0;border-radius:10px;padding:7px 9px">
+            <option value="">Kategori: Otomatis</option>
+            <option value="core">Inti &amp; Konteks</option>
+            <option value="research">Riset &amp; Informasi</option>
+            <option value="coding">Pemrograman</option>
+            <option value="custom">Kustom / Tambahan</option>
+          </select>
         </div>
         <textarea id="skPrompt" class="set-textarea" placeholder="Template prompt... gunakan {{input}} untuk teks tambahan setelah /perintah."></textarea>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap">
@@ -3673,9 +3699,46 @@ const DEFAULT_LIMITS = { textMb: 2, binMb: 20 };
 let uploadLimits = { ...DEFAULT_LIMITS };
 let personalState = { memoryEnabled: true, memories: [], instructionsEnabled: true, instructions: [], baseOverride: "" };
 let serverBaseSystem = "";
+const SKILL_CATEGORIES = [
+  { id: "core", label: "Inti & Konteks", order: ["lanjut-konteks", "mentor"] },
+  { id: "research", label: "Riset & Informasi", order: ["riset", "ringkas-berita", "analisa-aset"] },
+  { id: "coding", label: "Pemrograman", order: ["bangun-kode", "review-kode"] },
+  { id: "custom", label: "Kustom / Tambahan", order: [] },
+];
+const SKILL_CAT_IDS = new Set(SKILL_CATEGORIES.map(c => c.id));
+function inferSkillCategory(s) {
+  if (s && s.category && SKILL_CAT_IDS.has(s.category)) return s.category;
+  const cmd = String(s?.cmd || "").toLowerCase();
+  const focus = String(s?.focus || "").toLowerCase();
+  const route = String(s?.route || "").toLowerCase();
+  const hay = cmd + " " + focus;
+  if (["lanjut-konteks", "mentor"].includes(cmd) || /(konteks|lampiran|mentor|guru|belajar)/.test(hay)) return "core";
+  if (["riset", "ringkas-berita", "analisa-aset"].includes(cmd) || s?.useWeb || /(riset|berita|aset|pasar|ekonomi|keuangan|geopolitik|search|cari)/.test(hay)) return "research";
+  if (["bangun-kode", "review-kode"].includes(cmd) || route === "code" || /(kode|code|program|script|pine|python|js|debug|sql|bug|review)/.test(hay)) return "coding";
+  return "custom";
+}
+function groupSkillsWithIndex(list) {
+  const buckets = new Map(SKILL_CATEGORIES.map(c => [c.id, []]));
+  list.forEach((s, origIdx) => {
+    buckets.get(inferSkillCategory(s)).push({ s, origIdx });
+  });
+  return SKILL_CATEGORIES.map(catDef => {
+    const order = catDef.order || [];
+    const items = buckets.get(catDef.id).slice().sort((a, b) => {
+      const ia = order.indexOf(a.s.cmd);
+      const ib = order.indexOf(b.s.cmd);
+      if (ia >= 0 && ib >= 0) return ia - ib;
+      if (ia >= 0) return -1;
+      if (ib >= 0) return 1;
+      return a.s.cmd.localeCompare(b.s.cmd, "id");
+    });
+    return { ...catDef, items };
+  }).filter(g => g.items.length > 0);
+}
 const DEFAULT_SKILLS = [
   {
     cmd: "ringkas-berita",
+    category: "research",
     name: "Ringkas Berita Terkini",
     focus: "ekonomi + geopolitik",
     route: "chat",
@@ -3684,6 +3747,7 @@ const DEFAULT_SKILLS = [
   },
   {
     cmd: "review-kode",
+    category: "coding",
     name: "Review Kode",
     focus: "pemrograman",
     route: "code",
@@ -3692,6 +3756,7 @@ const DEFAULT_SKILLS = [
   },
   {
     cmd: "analisa-aset",
+    category: "research",
     name: "Analisa Aset",
     focus: "ekonomi + keuangan + pasar",
     route: "chat",
@@ -3700,6 +3765,7 @@ const DEFAULT_SKILLS = [
   },
   {
     cmd: "bangun-kode",
+    category: "coding",
     name: "Bangun Kode Terstruktur",
     focus: "pemrograman",
     route: "code",
@@ -3708,6 +3774,7 @@ const DEFAULT_SKILLS = [
   },
   {
     cmd: "lanjut-konteks",
+    category: "core",
     name: "Lanjut Konteks & Pahami Lampiran",
     focus: "auto",
     route: "code",
@@ -3716,6 +3783,7 @@ const DEFAULT_SKILLS = [
   },
   {
     cmd: "riset",
+    category: "research",
     name: "Riset Cepat & Lintas Ilmu",
     focus: "auto",
     route: "chat",
@@ -3724,6 +3792,7 @@ const DEFAULT_SKILLS = [
   },
   {
     cmd: "mentor",
+    category: "core",
     name: "Guru & Mentor Adaptif",
     focus: "auto",
     route: "chat",
@@ -3858,6 +3927,7 @@ function hydrateState(st) {
       name: String(s.name || s.cmd).slice(0, 60),
       focus: String(s.focus || "").slice(0, 120),
       route: String(s.route || "").slice(0, 24),
+      category: SKILL_CAT_IDS.has(s.category) ? s.category : "",
       useWeb: !!s.useWeb,
       prompt: String(s.prompt).slice(0, 4000),
     }));
@@ -5758,7 +5828,15 @@ importFileInput.onchange = async () => {
       if (Number.isFinite(bMb) && bMb >= 1 && bMb <= 100) uploadLimits.binMb = bMb;
     }
     if (Array.isArray(data.skills)) {
-      const sIn = data.skills.filter(s => s && s.cmd && s.prompt);
+      const sIn = data.skills.filter(s => s && s.cmd && s.prompt).map(s => ({
+        cmd: String(s.cmd).toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32),
+        name: String(s.name || s.cmd).slice(0, 60),
+        focus: String(s.focus || "").slice(0, 120),
+        route: String(s.route || "").slice(0, 24),
+        category: SKILL_CAT_IDS.has(s.category) ? s.category : "",
+        useWeb: !!s.useWeb,
+        prompt: String(s.prompt).slice(0, 4000),
+      }));
       if (mode === "replace") {
         skillsState = sIn;
       } else {
@@ -5940,6 +6018,7 @@ const skCmdEl = document.getElementById("skCmd");
 const skNameEl = document.getElementById("skName");
 const skFocusEl = document.getElementById("skFocus");
 const skRouteEl = document.getElementById("skRoute");
+const skCategoryEl = document.getElementById("skCategory");
 const skPromptEl = document.getElementById("skPrompt");
 const skUseWebEl = document.getElementById("skUseWeb");
 const skillFormTitle = document.getElementById("skillFormTitle");
@@ -5952,7 +6031,7 @@ function resetSkillForm() {
   editingSkillIdx = -1;
   skillFormTitle.textContent = "+ Tambah Skill Baru";
   skCancelEditBtn.style.display = "none";
-  skCmdEl.value = ""; skNameEl.value = ""; skFocusEl.value = ""; skRouteEl.value = ""; skPromptEl.value = ""; skUseWebEl.checked = false;
+  skCmdEl.value = ""; skNameEl.value = ""; skFocusEl.value = ""; skRouteEl.value = ""; if (skCategoryEl) skCategoryEl.value = ""; skPromptEl.value = ""; skUseWebEl.checked = false;
 }
 function renderSkillsList() {
   updateSkillsBadge();
@@ -5960,22 +6039,26 @@ function renderSkillsList() {
     skillsListWrap.innerHTML = `<div style="font-size:12.5px;color:var(--muted);padding:10px 2px">Belum ada skill tersimpan.</div>`;
     return;
   }
-  skillsListWrap.innerHTML = skillsState.map((s, idx) => {
-    const badges = [
-      s.focus ? `<span class="status-pill">Fokus: ${esc(s.focus)}</span>` : "",
-      s.route ? `<span class="status-pill">${esc(s.route)}</span>` : "",
-      s.useWeb ? `<span class="badge ok">Web</span>` : "",
-    ].join("");
-    return `<div class="skill-card">` +
-      `<div class="skill-head"><div><span class="slash-cmd">/${esc(s.cmd)}</span> · <strong>${esc(s.name)}</strong></div>` +
-      `<div style="display:flex;gap:5px">` +
-        `<button type="button" class="btn-primary" style="padding:4px 10px;font-size:11.5px" onclick="runSkill(${idx})">Pakai</button>` +
-        `<button type="button" class="mini-btn" onclick="editSkill(${idx})">Edit</button>` +
-        `<button type="button" class="mini-btn" onclick="deleteSkill(${idx})">Hapus</button>` +
-      `</div></div>` +
-      (badges ? `<div class="skill-badges">${badges}</div>` : "") +
-      `<div class="skill-preview">${esc(s.prompt)}</div>` +
-    `</div>`;
+  const groups = groupSkillsWithIndex(skillsState);
+  skillsListWrap.innerHTML = groups.map(g => {
+    const cards = g.items.map(({ s, origIdx }) => {
+      const badges = [
+        s.focus ? `<span class="status-pill">Fokus: ${esc(s.focus)}</span>` : "",
+        s.route ? `<span class="status-pill">${esc(s.route)}</span>` : "",
+        s.useWeb ? `<span class="badge ok">Web</span>` : "",
+      ].join("");
+      return `<div class="skill-card">` +
+        `<div class="skill-head"><div><span class="slash-cmd">/${esc(s.cmd)}</span> · <strong>${esc(s.name)}</strong></div>` +
+        `<div style="display:flex;gap:5px">` +
+          `<button type="button" class="btn-primary" style="padding:4px 10px;font-size:11.5px" onclick="runSkill(${origIdx})">Pakai</button>` +
+          `<button type="button" class="mini-btn" onclick="editSkill(${origIdx})">Edit</button>` +
+          `<button type="button" class="mini-btn" onclick="deleteSkill(${origIdx})">Hapus</button>` +
+        `</div></div>` +
+        (badges ? `<div class="skill-badges">${badges}</div>` : "") +
+        `<div class="skill-preview">${esc(s.prompt)}</div>` +
+      `</div>`;
+    }).join("");
+    return `<div class="skill-group-head"><span>${esc(g.label)}</span><span class="skill-group-count">${g.items.length}</span></div>${cards}`;
   }).join("");
 }
 window.runSkill = (idx) => {
@@ -5991,7 +6074,7 @@ window.editSkill = (idx) => {
   editingSkillIdx = idx;
   skillFormTitle.textContent = `Edit Skill /${s.cmd}`;
   skCancelEditBtn.style.display = "inline-flex";
-  skCmdEl.value = s.cmd; skNameEl.value = s.name; skFocusEl.value = s.focus; skRouteEl.value = s.route; skPromptEl.value = s.prompt; skUseWebEl.checked = !!s.useWeb;
+  skCmdEl.value = s.cmd; skNameEl.value = s.name; skFocusEl.value = s.focus; skRouteEl.value = s.route; if (skCategoryEl) skCategoryEl.value = SKILL_CAT_IDS.has(s.category) ? s.category : ""; skPromptEl.value = s.prompt; skUseWebEl.checked = !!s.useWeb;
   skCmdEl.focus();
 };
 window.deleteSkill = (idx) => {
@@ -6010,6 +6093,7 @@ document.getElementById("skSaveBtn").onclick = () => {
     name: skNameEl.value.trim() || cmd,
     focus: skFocusEl.value.trim(),
     route: skRouteEl.value,
+    category: skCategoryEl && SKILL_CAT_IDS.has(skCategoryEl.value) ? skCategoryEl.value : "",
     useWeb: skUseWebEl.checked,
     prompt,
   };
@@ -6088,16 +6172,26 @@ inputEl.addEventListener("input", () => {
   syncSkillWebFromInput(val);
   if (val.startsWith("/") && !val.includes(" ") && skillsState.length) {
     const q = val.slice(1).toLowerCase();
-    slashMatches = skillsState.filter(s => s.cmd.includes(q) || s.name.toLowerCase().includes(q));
-    if (slashMatches.length) {
+    const filtered = skillsState.filter(s => s.cmd.includes(q) || s.name.toLowerCase().includes(q));
+    if (filtered.length) {
+      const groups = groupSkillsWithIndex(filtered);
+      slashMatches = [];
+      let html = "";
+      groups.forEach(g => {
+        html += `<div class="slash-group-label">${esc(g.label)}</div>`;
+        g.items.forEach(({ s }) => {
+          const idx = slashMatches.length;
+          slashMatches.push(s);
+          html += `<button type="button" class="slash-item${idx === 0 ? " active" : ""}" onmouseenter="slashActiveIdx=${idx};updateSlashActive()" onclick="pickSlash('${esc(s.cmd)}')">` +
+            `<span><span class="slash-cmd">/${esc(s.cmd)}</span> · ${esc(s.name)}</span>` +
+            `<span style="font-size:11px;color:var(--muted)">${s.useWeb ? "Web" : (s.route || "Auto")}</span>` +
+            `</button>`;
+        });
+      });
       slashActiveIdx = 0;
-      slashPop.innerHTML = slashMatches.map((s, idx) =>
-        `<button type="button" class="slash-item${idx === 0 ? " active" : ""}" onmouseenter="slashActiveIdx=${idx};updateSlashActive()" onclick="pickSlash('${esc(s.cmd)}')">` +
-        `<span><span class="slash-cmd">/${esc(s.cmd)}</span> · ${esc(s.name)}</span>` +
-        `<span style="font-size:11px;color:var(--muted)">${s.useWeb ? "Web" : (s.route || "Auto")}</span>` +
-        `</button>`
-      ).join("");
+      slashPop.innerHTML = html;
       slashPop.classList.add("open");
+      slashPop.scrollTop = 0;
       return;
     }
   }
