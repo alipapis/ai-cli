@@ -2301,9 +2301,26 @@ HTML_PAGE = r"""<!doctype html>
   }
   .mic-btn:hover { background: var(--surface-hover); color: var(--text); }
   .mic-btn svg { width: 18px; height: 18px; }
+  .mic-wrap { position: relative; display: inline-flex; align-items: center; gap: 0; flex-shrink: 0; }
+  .mic-mode-btn {
+    width: 18px; height: 30px; border: none; border-radius: 8px; background: transparent;
+    color: var(--muted); cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+    font-size: 10px; padding: 0; margin-left: -3px; transition: background .15s, color .15s;
+  }
+  .mic-mode-btn:hover { background: var(--surface-hover); color: var(--text); }
+  .mic-mode-btn.loop-on { color: var(--accent); }
+  .mic-btn.loop-on { color: var(--accent); }
+  .mic-btn.speaking {
+    color: var(--accent-ink); background: var(--accent);
+    animation: micPulse 1.2s infinite ease-in-out;
+  }
   .mic-btn.recording {
     color: #fff; background: #d9534f;
     animation: micPulse 1.1s infinite ease-in-out;
+  }
+  #voiceModeMenu { min-width: 215px; right: 0; left: auto; bottom: calc(100% + 10px); }
+  @media (max-width: 640px) {
+    #voiceModeMenu { position: fixed; left: 12px; right: 12px; bottom: 84px; min-width: 0; width: auto; z-index: 80; }
   }
   @keyframes micPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .75; transform: scale(1.06); } }
   .menu-toggle-pill {
@@ -2827,9 +2844,22 @@ HTML_PAGE = r"""<!doctype html>
             <option value="NVIDIA">NVIDIA</option>
             <option value="OpenRouter">OpenRouter</option>
           </select>
-          <button type="button" class="mic-btn" id="micBtn" title="Input suara (Web Speech → fallback Groq Whisper)" aria-label="Input suara">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="21"/><line x1="8" y1="21" x2="16" y2="21"/></svg>
-          </button>
+          <div class="mic-wrap" id="micWrap">
+            <button type="button" class="mic-btn" id="micBtn" title="Input suara — 1 Arah (Dikte)" aria-label="Input suara">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="21"/><line x1="8" y1="21" x2="16" y2="21"/></svg>
+            </button>
+            <button type="button" class="mic-mode-btn" id="voiceModeBtn" title="Pilih mode suara (1 Arah / 2 Arah)" aria-haspopup="menu" aria-expanded="false">▾</button>
+            <div class="dd-menu" id="voiceModeMenu" role="menu">
+              <button type="button" class="dd-opt active" data-vmode="one-way" role="menuitem">
+                <span>1 Arah (Dikte)</span>
+                <span class="dd-sub">Rekam → masuk ke kotak teks</span>
+              </button>
+              <button type="button" class="dd-opt" data-vmode="two-way" role="menuitem">
+                <span>2 Arah (Voice Loop)</span>
+                <span class="dd-sub">Bicara → auto-kirim → dibacakan → dengar lagi</span>
+              </button>
+            </div>
+          </div>
           <button class="send-btn" id="sendBtn" title="Kirim">↑</button>
         </div>
         <div class="disclaimer">AI Hub Lokal adalah AI dan dapat membuat kesalahan.</div>
@@ -4146,17 +4176,17 @@ window.clearAllAtts = () => {
 
 function setSendBtnState(loading) {
   isSending = loading;
-  const mb = document.getElementById("micBtn");
+  const mw = document.getElementById("micWrap");
   if (loading) {
     sendBtn.classList.add("stop-mode");
     sendBtn.textContent = "■";
     sendBtn.title = "Hentikan perintah";
-    if (mb) mb.style.display = "none";
+    if (mw) mw.style.display = "none";
   } else {
     sendBtn.classList.remove("stop-mode");
     sendBtn.textContent = "↑";
     sendBtn.title = "Kirim";
-    if (mb) mb.style.display = "inline-flex";
+    if (mw) mw.style.display = "inline-flex";
   }
 }
 
@@ -4613,14 +4643,157 @@ if (webChipOff) {
     updateWebToggleUI(null);
   });
 }
-// Dual-mode Voice Input: Web Speech API -> fallback MediaRecorder + Groq Whisper
+// Dual-mode Voice Input + Dropdown (1 Arah Dikte / 2 Arah Voice Loop TTS)
 const micBtn = document.getElementById("micBtn");
+const micWrap = document.getElementById("micWrap");
+const voiceModeBtn = document.getElementById("voiceModeBtn");
+const voiceModeMenu = document.getElementById("voiceModeMenu");
+let voiceMode = "one-way"; // default: 1 arah
+let _voiceLoopActive = false;
+let _voiceSpeaking = false;
 let _srRec = null, _mediaRec = null, _mediaStream = null, _audioChunks = [], _micActive = false;
+
+function _closeVoiceModeMenu() {
+  if (voiceModeMenu) voiceModeMenu.classList.remove("open");
+  if (voiceModeBtn) voiceModeBtn.setAttribute("aria-expanded", "false");
+}
+function _updateVoiceModeUI() {
+  const isTwo = voiceMode === "two-way";
+  if (voiceModeBtn) voiceModeBtn.classList.toggle("loop-on", isTwo);
+  if (micBtn) {
+    micBtn.classList.toggle("loop-on", isTwo && !_micActive && !_voiceSpeaking);
+    if (!_micActive && !_voiceSpeaking) {
+      micBtn.title = isTwo ? "Voice Loop 2 Arah — klik untuk mulai percakapan" : "Input suara — 1 Arah (Dikte)";
+    }
+  }
+  if (voiceModeMenu) {
+    voiceModeMenu.querySelectorAll(".dd-opt").forEach(el => {
+      el.classList.toggle("active", el.getAttribute("data-vmode") === voiceMode);
+    });
+  }
+}
+function _stopVoiceTTS() {
+  _voiceSpeaking = false;
+  try { if ("speechSynthesis" in window) window.speechSynthesis.cancel(); } catch {}
+  if (micBtn) micBtn.classList.remove("speaking");
+}
+function _stopVoiceAll(cancelLoop = true) {
+  if (cancelLoop) _voiceLoopActive = false;
+  _stopVoiceTTS();
+  if (_srRec) { try { _srRec.stop(); } catch {} _srRec = null; }
+  if (_mediaRec && _mediaRec.state === "recording") { try { _mediaRec.stop(); } catch {} }
+  _setMicRecording(false);
+  _updateVoiceModeUI();
+}
+function _cleanForSpeech(md) {
+  return String(md || "")
+    .replace(/```[\s\S]*?```/g, " Blok kode atau visual tersedia di layar. ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[Selengkapnya\]\([^)]+\)/gi, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/^\s*#{1,6}\s+/gm, "")
+    .replace(/[*_~>]/g, "")
+    .replace(/\|/g, ", ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 1400);
+}
+function _speakVoiceLoopReply(replyMd) {
+  if (!_voiceLoopActive || voiceMode !== "two-way") return;
+  if (!("speechSynthesis" in window)) {
+    statusLine.textContent = "Browser tidak mendukung pembaca suara (TTS).";
+    _voiceLoopActive = false;
+    _updateVoiceModeUI();
+    return;
+  }
+  const spoken = _cleanForSpeech(replyMd);
+  if (!spoken) {
+    if (_voiceLoopActive && !isSending) setTimeout(() => { if (_voiceLoopActive) _startVoiceCapture(); }, 450);
+    return;
+  }
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(spoken);
+    u.lang = "id-ID";
+    u.rate = 1.04;
+    const voices = window.speechSynthesis.getVoices() || [];
+    const idVoice = voices.find(v => /id[-_]id/i.test(v.lang)) || voices.find(v => /^id/i.test(v.lang));
+    if (idVoice) u.voice = idVoice;
+    _voiceSpeaking = true;
+    if (micBtn) { micBtn.classList.add("speaking"); micBtn.title = "Sedang membacakan... klik untuk berhenti"; }
+    statusLine.textContent = "Membacakan jawaban... klik mic untuk berhenti";
+    u.onend = () => {
+      _voiceSpeaking = false;
+      if (micBtn) micBtn.classList.remove("speaking");
+      _updateVoiceModeUI();
+      if (_voiceLoopActive && voiceMode === "two-way" && !isSending) {
+        setTimeout(() => { if (_voiceLoopActive && !isSending) _startVoiceCapture(); }, 400);
+      }
+    };
+    u.onerror = () => {
+      _voiceSpeaking = false;
+      if (micBtn) micBtn.classList.remove("speaking");
+      _updateVoiceModeUI();
+    };
+    window.speechSynthesis.speak(u);
+  } catch {
+    _voiceSpeaking = false;
+    _updateVoiceModeUI();
+  }
+}
+function _handleVoiceTranscript(txt) {
+  const clean = String(txt || "").trim();
+  if (!clean) {
+    if (_voiceLoopActive && voiceMode === "two-way") {
+      statusLine.textContent = "Tidak ada suara terdeteksi — Voice Loop berhenti.";
+      _voiceLoopActive = false;
+      _updateVoiceModeUI();
+    }
+    return;
+  }
+  _appendVoiceText(clean);
+  if (voiceMode === "two-way" && _voiceLoopActive && !isSending) {
+    statusLine.textContent = "Mengirim pesan suara...";
+    setTimeout(() => { if (!isSending && inputEl.value.trim()) send(); }, 120);
+  } else {
+    statusLine.textContent = "Suara dikonversi ke teks";
+  }
+}
+if (voiceModeBtn && voiceModeMenu) {
+  voiceModeBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const willOpen = !voiceModeMenu.classList.contains("open");
+    _closeVoiceModeMenu();
+    if (willOpen) {
+      voiceModeMenu.classList.add("open");
+      voiceModeBtn.setAttribute("aria-expanded", "true");
+    }
+  });
+  voiceModeMenu.querySelectorAll(".dd-opt").forEach(el => {
+    el.addEventListener("click", () => {
+      const next = el.getAttribute("data-vmode") === "two-way" ? "two-way" : "one-way";
+      voiceMode = next;
+      _closeVoiceModeMenu();
+      if (voiceMode === "one-way") _stopVoiceAll(true);
+      _updateVoiceModeUI();
+      statusLine.textContent = voiceMode === "two-way" ? "Mode suara: 2 Arah (Voice Loop)" : "Mode suara: 1 Arah (Dikte)";
+    });
+  });
+  document.addEventListener("pointerdown", (e) => {
+    if (micWrap && !micWrap.contains(e.target)) _closeVoiceModeMenu();
+  });
+}
+
 function _setMicRecording(on) {
   _micActive = on;
   if (!micBtn) return;
   micBtn.classList.toggle("recording", on);
-  micBtn.title = on ? "Berhenti merekam" : "Input suara (Web Speech → fallback Groq Whisper)";
+  if (on) {
+    micBtn.title = voiceMode === "two-way" ? "Berhenti Voice Loop" : "Berhenti merekam";
+  } else {
+    _updateVoiceModeUI();
+  }
 }
 function _appendVoiceText(txt) {
   const clean = String(txt || "").trim();
@@ -4661,8 +4834,7 @@ async function _startFallbackRecorder() {
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Transkripsi gagal");
-        _appendVoiceText(data.text);
-        statusLine.textContent = data.text ? "Suara dikonversi ke teks" : "Tidak ada suara terdeteksi";
+        _handleVoiceTranscript(data.text);
       } catch (e) {
         statusLine.textContent = "Voice error: " + e.message;
       }
@@ -4675,52 +4847,65 @@ async function _startFallbackRecorder() {
     _setMicRecording(false);
   }
 }
+function _startVoiceCapture() {
+  if (_micActive) return;
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (SR) {
+    try {
+      const rec = new SR();
+      _srRec = rec;
+      rec.lang = "id-ID";
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      let gotResult = false;
+      rec.onstart = () => {
+        _setMicRecording(true);
+        statusLine.textContent = voiceMode === "two-way"
+          ? "Voice Loop mendengarkan... klik mic untuk berhenti"
+          : "Mendengarkan... klik mic untuk berhenti";
+      };
+      rec.onresult = (ev) => {
+        gotResult = true;
+        const txt = Array.from(ev.results).map(r => r[0] && r[0].transcript || "").join(" ").trim();
+        _handleVoiceTranscript(txt);
+      };
+      rec.onerror = (ev) => {
+        _srRec = null;
+        _setMicRecording(false);
+        if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+          _voiceLoopActive = false;
+          _updateVoiceModeUI();
+          statusLine.textContent = "Izin mikrofon ditolak browser.";
+        } else if (ev.error === "no-speech") {
+          if (_voiceLoopActive) { _voiceLoopActive = false; _updateVoiceModeUI(); }
+          statusLine.textContent = "Tidak ada suara terdeteksi.";
+        } else {
+          _startFallbackRecorder();
+        }
+      };
+      rec.onend = () => {
+        _srRec = null;
+        _setMicRecording(false);
+        if (!gotResult && statusLine.textContent.includes("Mendengarkan")) statusLine.textContent = "Siap";
+      };
+      rec.start();
+      return;
+    } catch {
+      _srRec = null;
+    }
+  }
+  _startFallbackRecorder();
+}
 if (micBtn) {
   micBtn.addEventListener("click", () => {
-    if (_micActive) {
-      if (_srRec) { try { _srRec.stop(); } catch {} }
-      if (_mediaRec && _mediaRec.state === "recording") { try { _mediaRec.stop(); } catch {} }
+    _closeVoiceModeMenu();
+    if (_micActive || _voiceSpeaking) {
+      _stopVoiceAll(true);
+      statusLine.textContent = "Suara dihentikan";
       return;
     }
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (SR) {
-      try {
-        const rec = new SR();
-        _srRec = rec;
-        rec.lang = "id-ID";
-        rec.interimResults = false;
-        rec.maxAlternatives = 1;
-        let gotResult = false;
-        rec.onstart = () => { _setMicRecording(true); statusLine.textContent = "Mendengarkan... klik mic untuk berhenti"; };
-        rec.onresult = (ev) => {
-          gotResult = true;
-          const txt = Array.from(ev.results).map(r => r[0] && r[0].transcript || "").join(" ").trim();
-          _appendVoiceText(txt);
-          statusLine.textContent = "Suara dikonversi ke teks";
-        };
-        rec.onerror = (ev) => {
-          _srRec = null;
-          _setMicRecording(false);
-          if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
-            statusLine.textContent = "Izin mikrofon ditolak browser.";
-          } else if (ev.error === "no-speech") {
-            statusLine.textContent = "Tidak ada suara terdeteksi.";
-          } else {
-            _startFallbackRecorder();
-          }
-        };
-        rec.onend = () => {
-          _srRec = null;
-          _setMicRecording(false);
-          if (!gotResult && statusLine.textContent.startsWith("Mendengarkan")) statusLine.textContent = "Siap";
-        };
-        rec.start();
-        return;
-      } catch {
-        _srRec = null;
-      }
-    }
-    _startFallbackRecorder();
+    if (voiceMode === "two-way") _voiceLoopActive = true;
+    _startVoiceCapture();
   });
 }
 function renderAgentTrace(steps) {
@@ -4908,8 +5093,7 @@ function renderMd(raw) {
         `<div class="code-head"><span>${esc(cleanLang)}</span>` +
         `<div class="code-actions">` +
         ((cleanLang.toLowerCase() === "html" || cleanLang.toLowerCase() === "htm")
-          ? `<button class="mini-btn" onclick="previewHtmlCode(${idx})">Preview</button>` +
-            `<button class="mini-btn" onclick="printHtmlCode(${idx})">Cetak / PDF</button>`
+          ? `<button class="mini-btn" onclick="previewHtmlCode(${idx})">Preview</button>`
           : "") +
         `<button class="code-icon-btn" data-tip="Salin" aria-label="Salin" onclick="copyCode(${idx}, this)">${ICON_COPY}</button>` +
         `<button class="code-icon-btn" data-tip="Download" aria-label="Download" onclick="dlCode(${idx})">${ICON_DL}</button>` +
@@ -5589,6 +5773,9 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
       aDiv.innerHTML = buildAiHtml(aiItem);
       renderMermaidIn(aDiv); renderMathIn(aDiv);
       statusLine.textContent = `${data.provider} (${data.elapsed}s)`;
+      if (_voiceLoopActive && voiceMode === "two-way") {
+        setTimeout(() => _speakVoiceLoopReply(data.reply), 120);
+      }
     }
     persistState();
     refreshStatus(false);
@@ -6176,6 +6363,7 @@ document.addEventListener("keydown", (e) => {
     closeWebRangeMenu();
     closeRouteMenu();
     closeOrModelMenu();
+    if (typeof _closeVoiceModeMenu === 'function') _closeVoiceModeMenu();
     if (skillsModal.classList.contains("open")) {
       skillsModal.classList.remove("open");
       skillsModal.setAttribute("aria-hidden", "true");
@@ -6572,16 +6760,52 @@ window.previewHtmlCode = (idx) => {
 };
 function _buildPrintHtmlWithFonts(rawHtml) {
   const printStyle = `<style id="ai-hub-print-fonts">
-    @page { size: A4; margin: 16mm; }
-    html, body, h1, h2, h3, h4, h5, h6, p, li, td, th, div, span, text {
+    @page { size: A4; margin: 14mm; }
+    :root {
+      --bg:#f5efe4; --surface:#ece3d3; --surface-2:#e7ddcb; --border:#d0c3ad;
+      --text:#2c241e; --muted:#6c5f52; --accent:#9f5a2c; --accent-soft:rgba(159,90,44,.12);
+      --ok:#3e6b46; --ok-soft:rgba(62,107,70,.12); --err:#a43d32; --err-soft:rgba(164,61,50,.10);
+      color-scheme: light;
+    }
+    *, *::before, *::after {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    html, body, h1, h2, h3, h4, h5, h6, p, li, td, th, div, span, button, input, text {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif !important;
     }
     code, pre, kbd, samp {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace !important;
     }
-    html, body { background: #ffffff !important; color: #18181b !important; }
-    svg { max-width: 100%; height: auto; }
-    svg text { fill: #18181b !important; }
+    html, body {
+      background: var(--bg) !important;
+      color: var(--text) !important;
+      margin: 0; padding: 18px;
+      line-height: 1.55;
+      word-wrap: break-word; overflow-wrap: break-word;
+    }
+    h1, h2, h3, h4 { color: var(--text) !important; margin: 0 0 10px; line-height: 1.3; }
+    h1, h2 { border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 14px; }
+    p { margin: 0 0 10px; }
+    table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13px; }
+    th, td { border: 1px solid var(--border); padding: 8px 10px; text-align: left; vertical-align: top; }
+    th { background: var(--surface) !important; color: var(--text) !important; font-weight: 600; }
+    .card, .panel, .box, .node, .step, .timeline-item {
+      background: var(--surface) !important;
+      border-color: var(--border) !important;
+      color: var(--text) !important;
+    }
+    svg { max-width: 100%; height: auto; display: block; margin: 0 auto; overflow: visible; }
+    svg text { fill: var(--text) !important; }
+    svg [fill="#fff"], svg [fill="#ffffff"], svg [fill="white"], svg [fill="#f8fafc"], svg [fill="#f9fafb"], svg [fill="#f3f4f6"] { fill: var(--surface) !important; }
+    svg [fill="#eff6ff"], svg [fill="#dbeafe"] { fill: var(--accent-soft) !important; }
+    svg [stroke="#3b82f6"], svg [stroke="#2563eb"], svg [stroke="#1d4ed8"] { stroke: var(--accent) !important; }
+    svg [stroke="#cbd5e1"], svg [stroke="#94a3b8"], svg [stroke="#64748b"], svg [stroke="#d1d5db"], svg [stroke="#e5e7eb"] { stroke: var(--border) !important; }
+    svg [fill="#0f172a"], svg [fill="#111827"], svg [fill="#1e293b"], svg [fill="#1e40af"], svg [fill="#1d4ed8"], svg [fill="#2563eb"] { fill: var(--accent) !important; }
+    @media print {
+      html, body { padding: 0; }
+    }
   </style>`;
   const src = String(rawHtml || "");
   if (/<html[\s>]/i.test(src)) {
