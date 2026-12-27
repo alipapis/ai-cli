@@ -29,6 +29,9 @@ def _edge_tts_cmd():
     exe = shutil.which("edge-tts")
     if exe:
         return [exe]
+    local_exe = os.path.expanduser("~/.local/bin/edge-tts")
+    if os.path.isfile(local_exe) and os.access(local_exe, os.X_OK):
+        return [local_exe]
     if importlib.util.find_spec("edge_tts") is not None:
         return [sys.executable, "-m", "edge_tts"]
     return None
@@ -4796,6 +4799,7 @@ const TTS_COOLDOWN_MS = 60000;
 const TTS_LOAD_TIMEOUT_MS = 6000;
 const _ttsCooldownUntil = { edge: 0, google: 0, browser: 0 };
 let _ttsWatchdogTimer = null;
+let _lastTtsError = "";
 function _clearTtsWatchdog() {
   if (_ttsWatchdogTimer) { clearTimeout(_ttsWatchdogTimer); _ttsWatchdogTimer = null; }
 }
@@ -5527,6 +5531,7 @@ function _playGoogleTts(spokenText, onDone, onFail, targetEl = null, providerMod
       try { audio.pause(); audio.src = ""; } catch {}
       _revokeActiveObjUrl();
       if (_activeTtsAudio === audio) _activeTtsAudio = null;
+      if (!_lastTtsError) _lastTtsError = `${_ttsProvLabel(prov)} gagal/timeout`;
       _markTtsFailed(prov);
       failedSet.add(prov);
       playChunk(chunkIdx, failedSet, 0);
@@ -8039,30 +8044,42 @@ document.addEventListener("keydown", (e) => {
     });
   }
   if (testBtn) {
-    testBtn.onclick = () => {
-      const rawProv = vpEl ? vpEl.value : "google";
+    testBtn.onclick = async () => {
+      const rawProv = vpEl ? vpEl.value : "edge";
       const prov = rawProv === "edge" ? "edge" : (rawProv === "browser" ? "browser" : "google");
       voiceConfig.provider = prov;
       if (veEl) voiceConfig.edgeVoice = veEl.value === "id-ID-ArdiNeural" ? "id-ID-ArdiNeural" : "id-ID-GadisNeural";
       if (vSp) voiceConfig.speedOffset = _normalizeSpeedOffset(vSp.value);
+      // Clear cooldown on manual test so user always gets a fresh attempt
+      _ttsCooldownUntil.edge = 0;
+      _ttsCooldownUntil.google = 0;
+      _lastTtsError = "";
       const rate = _getVoicePlaybackRate();
       const info = _inspectBrowserTts();
+      if (prov === "edge") await _refreshEdgeTtsStatus();
       if (vt) vt.textContent = _formatVoiceStatusText(prov);
       _stopVoiceTTS();
       if (prov === "edge") {
-        if (vm) { vm.style.color = "var(--ok)"; vm.textContent = `Memutar tes Edge TTS ${_edgeVoiceShortLabel()} (${rate}x · vol ${voiceConfig.volume}%)...`; }
+        const startMsg = _edgeTtsAvailable === false
+          ? `edge-tts belum terpasang — otomatis mencoba Google Translate (${rate}x · vol ${voiceConfig.volume}%)...`
+          : `Memutar tes Edge TTS ${_edgeVoiceShortLabel()} (${rate}x · vol ${voiceConfig.volume}%)...`;
+        if (vm) { vm.style.color = _edgeTtsAvailable === false ? "var(--muted)" : "var(--ok)"; vm.textContent = startMsg; }
         _playGoogleTts(
-          `Halo, tes suara Edge TTS ${_edgeVoiceShortLabel()} berhasil di AI Hub Lokal.`,
-          () => { if (vm) { vm.style.color = "var(--ok)"; vm.textContent = `Tes suara Edge TTS ${_edgeVoiceShortLabel()} selesai.`; } },
+          `Halo, tes suara AI Hub Lokal berhasil.`,
           () => {
-            if (vm) { vm.style.color = "var(--muted)"; vm.textContent = "Edge TTS gagal/belum terpasang, mencoba cadangan Google Translate..."; }
-            _playGoogleTts(
-              "Halo, ini suara cadangan Google Translate.",
-              () => { if (vm) { vm.style.color = "var(--ok)"; vm.textContent = "Cadangan Google Translate berhasil diputar."; } },
-              () => { if (vm) { vm.style.color = "var(--err)"; vm.textContent = "Edge TTS & Google Translate gagal. Pastikan edge-tts terpasang atau cek koneksi."; } },
-              null,
-              "google"
-            );
+            if (vm) {
+              vm.style.color = "var(--ok)";
+              vm.textContent = _edgeTtsAvailable === false
+                ? "Tes selesai lewat cadangan Google Translate (edge-tts belum terpasang)."
+                : `Tes suara selesai (${rate}x · vol ${voiceConfig.volume}%).`;
+            }
+          },
+          () => {
+            if (vm) {
+              vm.style.color = "var(--err)";
+              const reason = _lastTtsError ? ` (${_lastTtsError})` : "";
+              vm.textContent = `Edge TTS & Google Translate gagal${reason}. Cek terminal aiweb atau koneksi internet.`;
+            }
           },
           null,
           "edge"
@@ -8089,6 +8106,9 @@ document.addEventListener("keydown", (e) => {
         }
         return;
       }
+      _ttsCooldownUntil.google = 0;
+      _ttsCooldownUntil.edge = 0;
+      _lastTtsError = "";
       if (vm) { vm.style.color = "var(--ok)"; vm.textContent = `Memutar tes Google Translate TTS (${rate}x · vol ${voiceConfig.volume}%)...`; }
       _playGoogleTts(
         "Halo, tes suara AI Hub Lokal berhasil. Suara ini memakai Google Translate.",
