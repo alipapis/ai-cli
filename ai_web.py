@@ -2311,14 +2311,18 @@ HTML_PAGE = r"""<!doctype html>
     color: #fff; background: #d9534f;
     animation: micPulse 1.1s infinite ease-in-out;
   }
-  #voiceModeMenu { min-width: 260px; right: 0; left: auto; bottom: calc(100% + 10px); padding: 6px; }
+  #voiceModeMenu { min-width: 275px; right: 0; left: auto; bottom: calc(100% + 10px); padding: 6px; }
   #voiceModeMenu.open { display: flex; flex-direction: column; gap: 4px; }
   #voiceModeMenu .dd-item {
-    display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 3px;
-    height: auto; min-height: 44px; white-space: normal; line-height: 1.35;
-    padding: 9px 11px; border-radius: 10px; width: 100%;
+    display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px;
+    height: 50px; min-height: 50px; white-space: nowrap; line-height: 1.3;
+    padding: 8px 12px; border-radius: 10px; width: 100%;
   }
-  #voiceModeMenu .dd-sub { font-size: 11px; color: var(--muted); font-weight: 400; line-height: 1.35; white-space: normal; }
+  #voiceModeMenu .dd-sub { font-size: 11px; color: var(--muted); font-weight: 400; line-height: 1.3; white-space: nowrap; }
+  @media (max-width: 640px) {
+    #voiceModeMenu .dd-item { height: auto; min-height: 50px; white-space: normal; }
+    #voiceModeMenu .dd-sub { white-space: normal; }
+  }
   #voiceModeMenu .dd-item.active .dd-sub { color: var(--muted); }
   @media (max-width: 640px) {
     #voiceModeMenu { position: fixed; left: 12px; right: 12px; bottom: 84px; min-width: 0; width: auto; z-index: 80; }
@@ -2343,6 +2347,21 @@ HTML_PAGE = r"""<!doctype html>
     transition: background .15s;
   }
   .btn-danger-ghost:hover { background: var(--err-soft); }
+  .voice-range-row { display: flex; align-items: center; gap: 12px; margin-top: 4px; }
+  .voice-range {
+    flex: 1; -webkit-appearance: none; appearance: none; height: 6px; border-radius: 999px;
+    background: var(--border); outline: none; cursor: pointer;
+  }
+  .voice-range::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none; width: 16px; height: 16px; border-radius: 50%;
+    background: var(--accent); border: 2px solid var(--bg); cursor: pointer;
+    box-shadow: 0 1px 4px rgba(0,0,0,.35);
+  }
+  .voice-range::-moz-range-thumb {
+    width: 16px; height: 16px; border-radius: 50%;
+    background: var(--accent); border: 2px solid var(--bg); cursor: pointer;
+  }
+  .voice-range-val { min-width: 44px; text-align: right; font-size: 13px; font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
   #skillsFormView .set-textarea { min-height: 220px; }
   @keyframes micPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .75; transform: scale(1.06); } }
   .menu-toggle-pill {
@@ -2877,7 +2896,7 @@ HTML_PAGE = r"""<!doctype html>
               </button>
               <button type="button" class="dd-item" data-vmode="two-way" role="menuitem">
                 <span>2 Arah (Voice Loop)</span>
-                <span class="dd-sub">Bicara → auto-kirim → dibacakan → dengar lagi</span>
+                <span class="dd-sub">Bicara → kirim → dibaca → dengar lagi</span>
               </button>
             </div>
           </div>
@@ -3094,6 +3113,14 @@ HTML_PAGE = r"""<!doctype html>
           </span>
           <span class="set-item-chev">›</span>
         </button>
+        <button type="button" class="set-item" data-go="setViewVoice">
+          <span class="set-item-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="21"/><line x1="8" y1="21" x2="16" y2="21"/></svg></span>
+          <span class="set-item-body">
+            <span class="set-item-title">Suara &amp; Mikrofon</span>
+            <span class="set-item-sub" id="voiceSummarySub">Volume 100% · mati otomatis 30 dtk</span>
+          </span>
+          <span class="set-item-chev">›</span>
+        </button>
 
         <div class="set-group-label">Data &amp; Privasi</div>
         <button type="button" class="set-item" data-go="setViewData">
@@ -3221,6 +3248,33 @@ HTML_PAGE = r"""<!doctype html>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px;flex-wrap:wrap">
           <button type="button" class="mini-btn" id="resetSettingsBtn">Reset default</button>
           <button type="button" class="btn-primary" style="padding:6px 14px;font-size:12.5px" id="saveSettingsBtn">Simpan</button>
+        </div>
+      </div>
+
+      <!-- SUB: SUARA & MIKROFON -->
+      <div class="set-view" id="setViewVoice">
+        <div class="setting-row">
+          <label for="voiceVolumeRange">Volume suara AI (TTS)</label>
+          <div class="voice-range-row">
+            <input id="voiceVolumeRange" class="voice-range" type="range" min="0" max="100" step="5" value="100">
+            <span class="voice-range-val" id="voiceVolumeVal">100%</span>
+          </div>
+          <span class="setting-sub">Mengatur keras-lembutnya suara browser saat Mode Voice Loop membacakan jawaban.</span>
+        </div>
+        <div class="setting-row">
+          <label for="voiceIdleSecInput">Batas mati otomatis saat hening (detik)</label>
+          <input id="voiceIdleSecInput" class="setting-num" type="number" min="5" max="180" step="5" value="30">
+          <span class="setting-sub">Default: 30 detik (rentang 5 – 180 detik). Klik tombol mic kapan saja untuk mematikan manual.</span>
+        </div>
+        <div class="guide-box" style="margin-top:8px">
+          <h4>Status Suara Browser (TTS)</h4>
+          <p id="voiceTtsStatus" style="margin:4px 0 8px;color:var(--muted)">Memeriksa ketersediaan suara di perangkat...</p>
+          <button type="button" class="mini-btn" id="voiceTestBtn">Tes Suara</button>
+        </div>
+        <div id="voiceSaveMsg" style="font-size:12px;color:var(--ok);min-height:16px;margin-top:8px"></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap">
+          <button type="button" class="mini-btn" id="voiceResetBtn">Reset default</button>
+          <button type="button" class="btn-primary" style="padding:6px 14px;font-size:12.5px" id="voiceSaveBtn">Simpan</button>
         </div>
       </div>
 
@@ -4663,6 +4717,7 @@ const agentChipOff = document.getElementById("agentChipOff");
 const agentMenuPill = document.getElementById("agentMenuPill");
 let agentEnabled = false;
 let agentConfig = { maxSteps: 5, instructions: "" };
+let voiceConfig = { volume: 100, idleTimeoutSec: 30 };
 function syncModeChips(webLabelOverride = "") {
   const webOn = Boolean(webEnabled && webAvailable);
   if (webActiveChip) webActiveChip.style.display = webOn ? "inline-flex" : "none";
@@ -4709,7 +4764,28 @@ const voiceModeMenu = document.getElementById("voiceModeMenu");
 let voiceMode = "one-way"; // default: 1 arah
 let _voiceLoopActive = false;
 let _voiceSpeaking = false;
+let _voiceLoopIdleDeadline = 0;
+let _voiceRetryTimer = null;
 let _srRec = null, _mediaRec = null, _mediaStream = null, _audioChunks = [], _micActive = false;
+function _clearVoiceRetry() {
+  if (_voiceRetryTimer) { clearTimeout(_voiceRetryTimer); _voiceRetryTimer = null; }
+}
+function _armVoiceIdleTimer() {
+  const sec = Math.max(5, Math.min(180, Number(voiceConfig.idleTimeoutSec) || 30));
+  _voiceLoopIdleDeadline = Date.now() + sec * 1000;
+}
+function _inspectBrowserTts() {
+  if (!("speechSynthesis" in window)) {
+    return { supported: false, voices: [], best: null, text: "Browser ini tidak mendukung Web Speech Synthesis (TTS)." };
+  }
+  const voices = window.speechSynthesis.getVoices() || [];
+  const best = voices.find(v => /id[-_]id/i.test(v.lang)) || voices.find(v => /^id/i.test(v.lang)) || voices[0] || null;
+  if (!voices.length) {
+    return { supported: true, voices, best: null, text: "TTS terdeteksi tapi 0 suara tersedia di OS/browser. Di Arch Linux/Chromebook, pasang speech-dispatcher + espeak-ng lalu restart browser." };
+  }
+  const idHint = /id/i.test(best.lang) ? `suara Indonesia: ${best.name}` : `belum ada suara id-ID, memakai: ${best.name} (${best.lang})`;
+  return { supported: true, voices, best, text: `Aktif · ${voices.length} suara tersedia (${idHint}).` };
+}
 
 function _closeVoiceModeMenu() {
   if (voiceModeMenu) voiceModeMenu.classList.remove("open");
@@ -4735,7 +4811,8 @@ function _stopVoiceTTS() {
   if (micBtn) micBtn.classList.remove("speaking");
 }
 function _stopVoiceAll(cancelLoop = true) {
-  if (cancelLoop) _voiceLoopActive = false;
+  _clearVoiceRetry();
+  if (cancelLoop) { _voiceLoopActive = false; _voiceLoopIdleDeadline = 0; }
   _stopVoiceTTS();
   if (_srRec) { try { _srRec.stop(); } catch {} _srRec = null; }
   if (_mediaRec && _mediaRec.state === "recording") { try { _mediaRec.stop(); } catch {} }
@@ -4772,25 +4849,33 @@ function _speakVoiceLoopReply(replyMd) {
   try {
     window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(spoken);
-    u.lang = "id-ID";
+    const info = _inspectBrowserTts();
+    if (!info.voices.length) {
+      statusLine.textContent = "Tidak ada suara TTS di browser/OS — cek Pengaturan → Suara & Mikrofon.";
+      _voiceLoopActive = false;
+      _updateVoiceModeUI();
+      return;
+    }
+    u.lang = info.best ? info.best.lang : "id-ID";
     u.rate = 1.04;
-    const voices = window.speechSynthesis.getVoices() || [];
-    const idVoice = voices.find(v => /id[-_]id/i.test(v.lang)) || voices.find(v => /^id/i.test(v.lang));
-    if (idVoice) u.voice = idVoice;
+    u.volume = Math.max(0, Math.min(1, (Number(voiceConfig.volume) || 0) / 100));
+    if (info.best) u.voice = info.best;
     _voiceSpeaking = true;
     if (micBtn) { micBtn.classList.add("speaking"); micBtn.title = "Sedang membacakan... klik untuk berhenti"; }
-    statusLine.textContent = "Membacakan jawaban... klik mic untuk berhenti";
+    statusLine.textContent = `Membacakan jawaban (vol ${voiceConfig.volume}%)... klik mic untuk berhenti`;
     u.onend = () => {
       _voiceSpeaking = false;
       if (micBtn) micBtn.classList.remove("speaking");
       _updateVoiceModeUI();
       if (_voiceLoopActive && voiceMode === "two-way" && !isSending) {
-        setTimeout(() => { if (_voiceLoopActive && !isSending) _startVoiceCapture(); }, 400);
+        _armVoiceIdleTimer();
+        _voiceRetryTimer = setTimeout(() => { if (_voiceLoopActive && !isSending) _startVoiceCapture(); }, 400);
       }
     };
     u.onerror = () => {
       _voiceSpeaking = false;
       if (micBtn) micBtn.classList.remove("speaking");
+      statusLine.textContent = "Gagal membacakan suara TTS.";
       _updateVoiceModeUI();
     };
     window.speechSynthesis.speak(u);
@@ -4824,6 +4909,7 @@ if (voiceModeMenu) {
       voiceMode = next;
       _closeVoiceModeMenu();
       _voiceLoopActive = (voiceMode === "two-way");
+      if (_voiceLoopActive) _armVoiceIdleTimer();
       _updateVoiceModeUI();
       _startVoiceCapture();
     });
@@ -4925,8 +5011,21 @@ function _startVoiceCapture() {
           _updateVoiceModeUI();
           statusLine.textContent = "Izin mikrofon ditolak browser.";
         } else if (ev.error === "no-speech") {
-          if (_voiceLoopActive) { _voiceLoopActive = false; _updateVoiceModeUI(); }
-          statusLine.textContent = "Tidak ada suara terdeteksi.";
+          if (_voiceLoopActive && voiceMode === "two-way") {
+            const rem = _voiceLoopIdleDeadline - Date.now();
+            if (rem > 500) {
+              const secLeft = Math.ceil(rem / 1000);
+              statusLine.textContent = `Menunggu suara... mati otomatis dlm ${secLeft} dtk (klik mic utk stop)`;
+              _clearVoiceRetry();
+              _voiceRetryTimer = setTimeout(() => { if (_voiceLoopActive && !isSending) _startVoiceCapture(); }, 300);
+            } else {
+              _voiceLoopActive = false;
+              _updateVoiceModeUI();
+              statusLine.textContent = `Voice Loop berhenti (hening selama ${voiceConfig.idleTimeoutSec} dtk).`;
+            }
+          } else {
+            statusLine.textContent = "Tidak ada suara terdeteksi.";
+          }
         } else {
           _startFallbackRecorder();
         }
@@ -5887,6 +5986,7 @@ const VIEW_TITLES = {
   setViewApps: "Aplikasi Terhubung",
   setViewAgent: "Mode Agent",
   setViewUpload: "Batas Upload",
+  setViewVoice: "Suara & Mikrofon",
   setViewData: "Impor & Ekspor Ingatan",
 };
 
@@ -5906,6 +6006,18 @@ function showSettingsView(viewId) {
     limitTextMbEl.value = uploadLimits.textMb;
     limitBinMbEl.value = uploadLimits.binMb;
   }
+  if (viewId === "setViewVoice") {
+    const vr = document.getElementById("voiceVolumeRange");
+    const vv = document.getElementById("voiceVolumeVal");
+    const vi = document.getElementById("voiceIdleSecInput");
+    const vt = document.getElementById("voiceTtsStatus");
+    const vm = document.getElementById("voiceSaveMsg");
+    if (vr) vr.value = voiceConfig.volume;
+    if (vv) vv.textContent = `${voiceConfig.volume}%`;
+    if (vi) vi.value = voiceConfig.idleTimeoutSec;
+    if (vt) vt.textContent = _inspectBrowserTts().text;
+    if (vm) vm.textContent = "";
+  }
   if (viewId === "setViewData") dataStatusMsg.textContent = "";
 }
 
@@ -5919,6 +6031,8 @@ function updateSettingsSummaries() {
     ? (iLen ? `Default + ${iLen} aturan kustom` : "Hanya petunjuk bawaan (default)")
     : `Kustom nonaktif · hanya default`;
   uploadSummarySub.textContent = `${uploadLimits.textMb} MB teks/kode · ${uploadLimits.binMb} MB gambar/PDF`;
+  const vSub = document.getElementById("voiceSummarySub");
+  if (vSub) vSub.textContent = `Volume ${voiceConfig.volume}% · mati otomatis ${voiceConfig.idleTimeoutSec} dtk`;
   const agSub = document.getElementById("agentSummarySub");
   if (agSub) agSub.textContent = `Default ${agentConfig.maxSteps} langkah · ${(agentConfig.instructions || "").trim() ? "instruksi kustom aktif" : "aturan ReAct standar"}`;
 }
@@ -6062,6 +6176,7 @@ document.getElementById("doExportBtn").onclick = () => {
     projects: projectsState,
     activeProjectId,
     agentConfig,
+    voiceConfig,
   };
   if (includeChats) {
     payload.sessions = serializeState().sessions;
@@ -6097,6 +6212,12 @@ importFileInput.onchange = async () => {
         personalState.memories = Array.from(mSet);
         personalState.instructions = Array.from(iSet);
       }
+    }
+    if (data.voiceConfig && typeof data.voiceConfig === "object") {
+      const vv = Number(data.voiceConfig.volume);
+      const vi = Number(data.voiceConfig.idleTimeoutSec);
+      if (Number.isFinite(vv) && vv >= 0 && vv <= 100) voiceConfig.volume = Math.round(vv);
+      if (Number.isFinite(vi) && vi >= 5 && vi <= 180) voiceConfig.idleTimeoutSec = Math.round(vi);
     }
     if (data.agentConfig && typeof data.agentConfig === "object") {
       const ms = parseInt(data.agentConfig.maxSteps, 10);
@@ -6848,6 +6969,71 @@ document.addEventListener("keydown", (e) => {
     projectsModal.setAttribute("aria-hidden", "true");
   }
 });
+
+(function(){
+  const vr = document.getElementById("voiceVolumeRange");
+  const vv = document.getElementById("voiceVolumeVal");
+  const vi = document.getElementById("voiceIdleSecInput");
+  const vt = document.getElementById("voiceTtsStatus");
+  const vm = document.getElementById("voiceSaveMsg");
+  const testBtn = document.getElementById("voiceTestBtn");
+  const saveBtn = document.getElementById("voiceSaveBtn");
+  const resetBtn = document.getElementById("voiceResetBtn");
+  if (vr && vv) {
+    vr.addEventListener("input", () => {
+      const val = Math.max(0, Math.min(100, parseInt(vr.value, 10) || 0));
+      vv.textContent = `${val}%`;
+      voiceConfig.volume = val;
+    });
+  }
+  if (testBtn) {
+    testBtn.onclick = () => {
+      const info = _inspectBrowserTts();
+      if (vt) vt.textContent = info.text;
+      if (!info.voices.length) {
+        if (vm) { vm.style.color = "var(--err)"; vm.textContent = "Tidak ada suara TTS yang bisa dites."; }
+        return;
+      }
+      try {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance("Halo, tes suara AI Hub Lokal berhasil.");
+        u.lang = info.best ? info.best.lang : "id-ID";
+        u.volume = Math.max(0, Math.min(1, (Number(voiceConfig.volume) || 0) / 100));
+        if (info.best) u.voice = info.best;
+        window.speechSynthesis.speak(u);
+        if (vm) { vm.style.color = "var(--ok)"; vm.textContent = `Memutar tes suara (volume ${voiceConfig.volume}%).`; }
+      } catch (e) {
+        if (vm) { vm.style.color = "var(--err)"; vm.textContent = "Gagal tes suara: " + e.message; }
+      }
+    };
+  }
+  if (saveBtn) {
+    saveBtn.onclick = () => {
+      const vol = parseInt(vr ? vr.value : "100", 10);
+      const sec = parseInt(vi ? vi.value : "30", 10);
+      voiceConfig.volume = Number.isFinite(vol) ? Math.max(0, Math.min(100, vol)) : 100;
+      voiceConfig.idleTimeoutSec = Number.isFinite(sec) ? Math.max(5, Math.min(180, sec)) : 30;
+      if (vr) vr.value = voiceConfig.volume;
+      if (vv) vv.textContent = `${voiceConfig.volume}%`;
+      if (vi) vi.value = voiceConfig.idleTimeoutSec;
+      updateSettingsSummaries();
+      if (vm) { vm.style.color = "var(--ok)"; vm.textContent = `Tersimpan (vol ${voiceConfig.volume}% · mati otomatis ${voiceConfig.idleTimeoutSec} dtk).`; }
+    };
+  }
+  if (resetBtn) {
+    resetBtn.onclick = () => {
+      voiceConfig = { volume: 100, idleTimeoutSec: 30 };
+      if (vr) vr.value = 100;
+      if (vv) vv.textContent = "100%";
+      if (vi) vi.value = 30;
+      updateSettingsSummaries();
+      if (vm) { vm.style.color = "var(--ok)"; vm.textContent = "Direset ke default (vol 100% · 30 dtk)."; }
+    };
+  }
+  if ("speechSynthesis" in window) {
+    try { window.speechSynthesis.onvoiceschanged = () => { if (vt) vt.textContent = _inspectBrowserTts().text; }; } catch {}
+  }
+})();
 
 updateProjectsUI();
 updateSkillsBadge();
