@@ -6,7 +6,12 @@ Binds strictly to 127.0.0.1 (local only). Chat history stays in RAM.
 """
 import base64
 import datetime
+import importlib.util
 import json
+import shutil
+import subprocess
+import sys
+import tempfile
 import os
 from urllib.parse import urlparse
 import re
@@ -18,6 +23,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOST = "127.0.0.1"
 PORT = int(os.getenv("AI_WEB_PORT", "8765"))
+
+
+def _edge_tts_cmd():
+    exe = shutil.which("edge-tts")
+    if exe:
+        return [exe]
+    if importlib.util.find_spec("edge_tts") is not None:
+        return [sys.executable, "-m", "edge_tts"]
+    return None
 MAX_HISTORY = 16
 
 BASE_SYSTEM = (
@@ -3275,10 +3289,25 @@ HTML_PAGE = r"""<!doctype html>
             </button>
             <div class="dd-menu sk-dd-menu" id="voiceProviderMenu" role="menu">
               <button type="button" class="dd-item active" data-val="google">Google Translate</button>
+              <button type="button" class="dd-item" data-val="edge">Edge TTS (Neural)</button>
               <button type="button" class="dd-item" data-val="browser">Browser Lokal</button>
             </div>
           </div>
-          <span class="setting-sub">Default: Google Translate (suara perempuan natural lewat RAM, otomatis beralih ke browser jika offline).</span>
+          <span class="setting-sub">Default: Google Translate (nol install). Pilih Edge TTS untuk suara Cewek/Cowok neural (perlu 1× install <code>edge-tts</code>).</span>
+        </div>
+        <div class="setting-row" id="voiceEdgeVoiceRow" style="display:none">
+          <label>Pilihan suara Edge TTS</label>
+          <input type="hidden" id="voiceEdgeVoiceInput" value="id-ID-GadisNeural">
+          <div class="sk-dd-wrap" id="voiceEdgeVoiceDd" style="max-width:290px">
+            <button type="button" class="sk-dd-btn" id="voiceEdgeVoiceBtn" aria-haspopup="menu" aria-expanded="false" style="width:100%">
+              <span id="voiceEdgeVoiceLabel">Gadis (Perempuan · Indonesia)</span><span class="chev">▾</span>
+            </button>
+            <div class="dd-menu sk-dd-menu" id="voiceEdgeVoiceMenu" role="menu">
+              <button type="button" class="dd-item active" data-val="id-ID-GadisNeural">Gadis (Perempuan · Indonesia)</button>
+              <button type="button" class="dd-item" data-val="id-ID-ArdiNeural">Ardi (Laki-laki · Indonesia)</button>
+            </div>
+          </div>
+          <span class="setting-sub" id="voiceEdgeStatusSub">Memeriksa status instalasi edge-tts...</span>
         </div>
         <div class="setting-row">
           <label for="voiceSpeedOffsetInput">Tambahan kecepatan suara (+x dari normal)</label>
@@ -4760,7 +4789,32 @@ const agentChipOff = document.getElementById("agentChipOff");
 const agentMenuPill = document.getElementById("agentMenuPill");
 let agentEnabled = false;
 let agentConfig = { maxSteps: 5, instructions: "" };
-let voiceConfig = { provider: "google", speedOffset: 0.5, volume: 100, idleTimeoutSec: 30, lineOffsetSec: 0.2 };
+let voiceConfig = { provider: "google", edgeVoice: "id-ID-GadisNeural", speedOffset: 0.5, volume: 100, idleTimeoutSec: 30, lineOffsetSec: 0.2 };
+let _edgeTtsAvailable = null;
+function _getVoiceEdgeVoice() {
+  return voiceConfig.edgeVoice === "id-ID-ArdiNeural" ? "id-ID-ArdiNeural" : "id-ID-GadisNeural";
+}
+function _edgeVoiceShortLabel() {
+  return _getVoiceEdgeVoice() === "id-ID-ArdiNeural" ? "Ardi" : "Gadis";
+}
+async function _refreshEdgeTtsStatus() {
+  const sub = document.getElementById("voiceEdgeStatusSub");
+  const vt = document.getElementById("voiceTtsStatus");
+  try {
+    const r = await fetch("/api/edge_tts_status");
+    const d = await r.json();
+    _edgeTtsAvailable = Boolean(d && d.available);
+  } catch {
+    _edgeTtsAvailable = false;
+  }
+  if (sub) {
+    sub.style.color = _edgeTtsAvailable ? "var(--ok)" : "var(--muted)";
+    sub.textContent = _edgeTtsAvailable
+      ? "edge-tts terpasang — siap dipakai (audio sementara lewat RAM)."
+      : "edge-tts belum terpasang. Jalankan: pip install edge-tts (otomatis fallback ke Google Translate).";
+  }
+  if (vt && _getVoiceProvider() === "edge") vt.textContent = _formatVoiceStatusText("edge");
+}
 function _normalizeLineOffset(val) {
   const n = Number(val);
   if (!Number.isFinite(n)) return 0.2;
@@ -4774,7 +4828,8 @@ function _formatLineOffsetHint(val) {
   return `0.0 dtk (tepat sesuai estimasi audio)`;
 }
 function _getVoiceProvider() {
-  return voiceConfig.provider === "browser" ? "browser" : "google";
+  if (voiceConfig.provider === "edge" || voiceConfig.provider === "browser") return voiceConfig.provider;
+  return "google";
 }
 function _normalizeSpeedOffset(val) {
   const n = Number(val);
@@ -4789,6 +4844,10 @@ function _formatVoiceStatusText(providerOverride) {
   const prov = providerOverride || _getVoiceProvider();
   const info = _inspectBrowserTts();
   const rate = _getVoicePlaybackRate();
+  if (prov === "edge") {
+    const st = _edgeTtsAvailable === true ? "terpasang" : (_edgeTtsAvailable === false ? "belum terpasang" : "memeriksa...");
+    return `Utama: Edge TTS (${_edgeVoiceShortLabel()} · ${rate}x · ${st}). Cadangan: Google Translate → lokal.`;
+  }
   if (prov === "google") {
     return `Utama: Google Translate TTS (suara perempuan · ${rate}x). Cadangan lokal: ${info.voices.length} suara.`;
   }
@@ -5101,8 +5160,9 @@ function _stopVoiceTTS() {
   _clearTtsHighlight();
   if (micBtn) micBtn.classList.remove("speaking");
 }
-function _playGoogleTts(spokenText, onDone, onFail, targetEl = null) {
-  const chunks = _splitSpeechChunks(spokenText, 175);
+function _playGoogleTts(spokenText, onDone, onFail, targetEl = null, providerMode = "google") {
+  const isEdge = providerMode === "edge";
+  const chunks = _splitSpeechChunks(spokenText, isEdge ? 380 : 175);
   if (!chunks.length) { if (onDone) onDone(); return; }
   const runId = ++_ttsRunId;
   const hlState = targetEl ? _prepareTtsDom(targetEl) : null;
@@ -5119,7 +5179,9 @@ function _playGoogleTts(spokenText, onDone, onFail, targetEl = null) {
     const chunkText = chunks[i++];
     const range = hlState ? _findChunkTokenRange(hlState, chunkText) : null;
     if (hlState) _setActiveSentenceRange(hlState, range);
-    const url = `/api/tts?tl=id&q=${encodeURIComponent(chunkText)}`;
+    const url = isEdge
+      ? `/api/tts_edge?voice=${encodeURIComponent(_getVoiceEdgeVoice())}&q=${encodeURIComponent(chunkText)}`
+      : `/api/tts?tl=id&q=${encodeURIComponent(chunkText)}`;
     const audio = new Audio(url);
     _activeTtsAudio = audio;
     audio.volume = Math.max(0, Math.min(1, (Number(voiceConfig.volume) || 0) / 100));
@@ -5272,6 +5334,31 @@ function _speakVoiceLoopReply(replyMd, targetEl = null) {
   if (prov === "browser") {
     statusLine.textContent = `Membacakan jawaban · Browser Lokal (${rate}x · vol ${voiceConfig.volume}%)... klik mic untuk berhenti`;
     _speakBrowserFallback(spoken, finish, targetEl);
+    return;
+  }
+  if (prov === "edge") {
+    statusLine.textContent = `Membacakan jawaban · Edge TTS ${_edgeVoiceShortLabel()} (${rate}x · vol ${voiceConfig.volume}%)... klik mic untuk berhenti`;
+    _playGoogleTts(
+      spoken,
+      finish,
+      () => {
+        if (!_voiceLoopActive) return;
+        statusLine.textContent = "Edge TTS gagal/belum terpasang, beralih ke Google Translate...";
+        _playGoogleTts(
+          spoken,
+          finish,
+          () => {
+            if (!_voiceLoopActive) return;
+            statusLine.textContent = "Google TTS tidak terjangkau, beralih ke TTS browser...";
+            _speakBrowserFallback(spoken, finish, targetEl);
+          },
+          targetEl,
+          "google"
+        );
+      },
+      targetEl,
+      "edge"
+    );
     return;
   }
   statusLine.textContent = `Membacakan jawaban · Google TTS (${rate}x · vol ${voiceConfig.volume}%)... klik mic untuk berhenti`;
@@ -6497,7 +6584,12 @@ function showSettingsView(viewId) {
     const normOff = _normalizeSpeedOffset(voiceConfig.speedOffset);
     voiceConfig.speedOffset = normOff;
     voiceConfig.provider = _getVoiceProvider();
+    voiceConfig.edgeVoice = _getVoiceEdgeVoice();
     if (typeof window._syncVoiceProvider === "function") window._syncVoiceProvider(voiceConfig.provider);
+    if (typeof window._syncVoiceEdgeVoice === "function") window._syncVoiceEdgeVoice(voiceConfig.edgeVoice);
+    const eRow = document.getElementById("voiceEdgeVoiceRow");
+    if (eRow) eRow.style.display = voiceConfig.provider === "edge" ? "" : "none";
+    _refreshEdgeTtsStatus();
     if (vSp) vSp.value = normOff.toFixed(2);
     if (vSpEff) vSpEff.textContent = `+${normOff.toFixed(2)}x → ${(1 + normOff).toFixed(2)}x kecepatan asli`;
     if (vr) vr.value = voiceConfig.volume;
@@ -6526,7 +6618,8 @@ function updateSettingsSummaries() {
     : `Kustom nonaktif · hanya default`;
   uploadSummarySub.textContent = `${uploadLimits.textMb} MB teks/kode · ${uploadLimits.binMb} MB gambar/PDF`;
   const vSub = document.getElementById("voiceSummarySub");
-  const _pLabel = _getVoiceProvider() === "browser" ? "Browser Lokal" : "Google Translate";
+  const _pCur = _getVoiceProvider();
+  const _pLabel = _pCur === "edge" ? `Edge TTS (${_edgeVoiceShortLabel()})` : (_pCur === "browser" ? "Browser Lokal" : "Google Translate");
   if (vSub) vSub.textContent = `${_pLabel} · ${_getVoicePlaybackRate()}x · vol ${voiceConfig.volume}% · ${voiceConfig.idleTimeoutSec} dtk`;
   const agSub = document.getElementById("agentSummarySub");
   if (agSub) agSub.textContent = `Default ${agentConfig.maxSteps} langkah · ${(agentConfig.instructions || "").trim() ? "instruksi kustom aktif" : "aturan ReAct standar"}`;
@@ -6710,11 +6803,13 @@ importFileInput.onchange = async () => {
     }
     if (data.voiceConfig && typeof data.voiceConfig === "object") {
       const vp = data.voiceConfig.provider;
+      const ve = data.voiceConfig.edgeVoice;
       const vs = data.voiceConfig.speedOffset;
       const vv = Number(data.voiceConfig.volume);
       const vi = Number(data.voiceConfig.idleTimeoutSec);
       const vl = data.voiceConfig.lineOffsetSec;
-      if (vp === "google" || vp === "browser") voiceConfig.provider = vp;
+      if (vp === "google" || vp === "edge" || vp === "browser") voiceConfig.provider = vp;
+      if (ve === "id-ID-GadisNeural" || ve === "id-ID-ArdiNeural") voiceConfig.edgeVoice = ve;
       if (vs !== undefined && Number.isFinite(Number(vs))) voiceConfig.speedOffset = _normalizeSpeedOffset(vs);
       if (Number.isFinite(vv) && vv >= 0 && vv <= 100) voiceConfig.volume = Math.round(vv);
       if (Number.isFinite(vi) && vi >= 5 && vi <= 180) voiceConfig.idleTimeoutSec = Math.round(vi);
@@ -7473,6 +7568,8 @@ document.addEventListener("keydown", (e) => {
 
 (function(){
   const vpEl = document.getElementById("voiceProviderInput");
+  const veEl = document.getElementById("voiceEdgeVoiceInput");
+  const veRow = document.getElementById("voiceEdgeVoiceRow");
   const vSp = document.getElementById("voiceSpeedOffsetInput");
   const vSpEff = document.getElementById("voiceSpeedEffective");
   const vr = document.getElementById("voiceVolumeRange");
@@ -7487,6 +7584,8 @@ document.addEventListener("keydown", (e) => {
   const resetBtn = document.getElementById("voiceResetBtn");
   const _syncVoiceProvider = _setupSkillDropdown("voiceProviderDd", "voiceProviderBtn", "voiceProviderMenu", "voiceProviderLabel", vpEl);
   window._syncVoiceProvider = _syncVoiceProvider;
+  const _syncVoiceEdgeVoice = _setupSkillDropdown("voiceEdgeVoiceDd", "voiceEdgeVoiceBtn", "voiceEdgeVoiceMenu", "voiceEdgeVoiceLabel", veEl);
+  window._syncVoiceEdgeVoice = _syncVoiceEdgeVoice;
   const _updateSpeedLabel = (off) => {
     const norm = _normalizeSpeedOffset(off);
     if (vSpEff) vSpEff.textContent = `+${norm.toFixed(2)}x → ${(1 + norm).toFixed(2)}x kecepatan asli`;
@@ -7494,9 +7593,19 @@ document.addEventListener("keydown", (e) => {
   };
   document.querySelectorAll("#voiceProviderMenu .dd-item").forEach(it => {
     it.addEventListener("click", () => {
-      const prov = (it.getAttribute("data-val") === "browser") ? "browser" : "google";
+      const raw = it.getAttribute("data-val");
+      const prov = raw === "edge" ? "edge" : (raw === "browser" ? "browser" : "google");
       voiceConfig.provider = prov;
+      if (veRow) veRow.style.display = prov === "edge" ? "" : "none";
+      if (prov === "edge") _refreshEdgeTtsStatus();
       if (vt) vt.textContent = _formatVoiceStatusText(prov);
+    });
+  });
+  document.querySelectorAll("#voiceEdgeVoiceMenu .dd-item").forEach(it => {
+    it.addEventListener("click", () => {
+      const ev = it.getAttribute("data-val") === "id-ID-ArdiNeural" ? "id-ID-ArdiNeural" : "id-ID-GadisNeural";
+      voiceConfig.edgeVoice = ev;
+      if (vt) vt.textContent = _formatVoiceStatusText();
     });
   });
   if (vSp) {
@@ -7540,13 +7649,35 @@ document.addEventListener("keydown", (e) => {
   }
   if (testBtn) {
     testBtn.onclick = () => {
-      const prov = (vpEl && vpEl.value === "browser") ? "browser" : "google";
+      const rawProv = vpEl ? vpEl.value : "google";
+      const prov = rawProv === "edge" ? "edge" : (rawProv === "browser" ? "browser" : "google");
       voiceConfig.provider = prov;
+      if (veEl) voiceConfig.edgeVoice = veEl.value === "id-ID-ArdiNeural" ? "id-ID-ArdiNeural" : "id-ID-GadisNeural";
       if (vSp) voiceConfig.speedOffset = _normalizeSpeedOffset(vSp.value);
       const rate = _getVoicePlaybackRate();
       const info = _inspectBrowserTts();
       if (vt) vt.textContent = _formatVoiceStatusText(prov);
       _stopVoiceTTS();
+      if (prov === "edge") {
+        if (vm) { vm.style.color = "var(--ok)"; vm.textContent = `Memutar tes Edge TTS ${_edgeVoiceShortLabel()} (${rate}x · vol ${voiceConfig.volume}%)...`; }
+        _playGoogleTts(
+          `Halo, tes suara Edge TTS ${_edgeVoiceShortLabel()} berhasil di AI Hub Lokal.`,
+          () => { if (vm) { vm.style.color = "var(--ok)"; vm.textContent = `Tes suara Edge TTS ${_edgeVoiceShortLabel()} selesai.`; } },
+          () => {
+            if (vm) { vm.style.color = "var(--muted)"; vm.textContent = "Edge TTS gagal/belum terpasang, mencoba cadangan Google Translate..."; }
+            _playGoogleTts(
+              "Halo, ini suara cadangan Google Translate.",
+              () => { if (vm) { vm.style.color = "var(--ok)"; vm.textContent = "Cadangan Google Translate berhasil diputar."; } },
+              () => { if (vm) { vm.style.color = "var(--err)"; vm.textContent = "Edge TTS & Google Translate gagal. Pastikan edge-tts terpasang atau cek koneksi."; } },
+              null,
+              "google"
+            );
+          },
+          null,
+          "edge"
+        );
+        return;
+      }
       if (prov === "browser") {
         if (!info.voices.length) {
           if (vm) { vm.style.color = "var(--err)"; vm.textContent = "0 suara lokal tersedia di perangkat ini."; }
@@ -7593,17 +7724,22 @@ document.addEventListener("keydown", (e) => {
   }
   if (saveBtn) {
     saveBtn.onclick = () => {
-      const prov = (vpEl && vpEl.value === "browser") ? "browser" : "google";
+      const rawProv = vpEl ? vpEl.value : "google";
+      const prov = rawProv === "edge" ? "edge" : (rawProv === "browser" ? "browser" : "google");
+      const ev = (veEl && veEl.value === "id-ID-ArdiNeural") ? "id-ID-ArdiNeural" : "id-ID-GadisNeural";
       const off = _normalizeSpeedOffset(vSp ? vSp.value : 0.5);
       const vol = parseInt(vr ? vr.value : "100", 10);
       const sec = parseInt(vi ? vi.value : "30", 10);
       const lo = _normalizeLineOffset(vLo ? vLo.value : 0.2);
       voiceConfig.provider = prov;
+      voiceConfig.edgeVoice = ev;
       voiceConfig.speedOffset = off;
       voiceConfig.volume = Number.isFinite(vol) ? Math.max(0, Math.min(100, vol)) : 100;
       voiceConfig.idleTimeoutSec = Number.isFinite(sec) ? Math.max(5, Math.min(180, sec)) : 30;
       voiceConfig.lineOffsetSec = lo;
       _syncVoiceProvider(prov);
+      _syncVoiceEdgeVoice(ev);
+      if (veRow) veRow.style.display = prov === "edge" ? "" : "none";
       if (vSp) vSp.value = off.toFixed(2);
       _updateSpeedLabel(off);
       if (vr) vr.value = voiceConfig.volume;
@@ -7613,14 +7749,16 @@ document.addEventListener("keydown", (e) => {
       if (vLoH) vLoH.textContent = _formatLineOffsetHint(lo);
       if (vt) vt.textContent = _formatVoiceStatusText(prov);
       updateSettingsSummaries();
-      const provLbl = prov === "browser" ? "Browser Lokal" : "Google Translate";
+      const provLbl = prov === "edge" ? `Edge TTS (${_edgeVoiceShortLabel()})` : (prov === "browser" ? "Browser Lokal" : "Google Translate");
       if (vm) { vm.style.color = "var(--ok)"; vm.textContent = `Tersimpan (${provLbl} · ${ _getVoicePlaybackRate() }x · vol ${voiceConfig.volume}% · ${voiceConfig.idleTimeoutSec} dtk).`; }
     };
   }
   if (resetBtn) {
     resetBtn.onclick = () => {
-      voiceConfig = { provider: "google", speedOffset: 0.5, volume: 100, idleTimeoutSec: 30, lineOffsetSec: 0.2 };
+      voiceConfig = { provider: "google", edgeVoice: "id-ID-GadisNeural", speedOffset: 0.5, volume: 100, idleTimeoutSec: 30, lineOffsetSec: 0.2 };
       _syncVoiceProvider("google");
+      _syncVoiceEdgeVoice("id-ID-GadisNeural");
+      if (veRow) veRow.style.display = "none";
       if (vSp) vSp.value = "0.50";
       _updateSpeedLabel(0.5);
       if (vr) vr.value = 100;
@@ -8070,6 +8208,57 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path.startswith("/api/openrouter/models"):
             force = "refresh=1" in self.path
             self._send_json(200, fetch_openrouter_models(force=force))
+        elif self.path == "/api/edge_tts_status":
+            cmd = _edge_tts_cmd()
+            self._send_json(200, {
+                "available": bool(cmd),
+                "voices": [
+                    {"id": "id-ID-GadisNeural", "label": "Gadis (Perempuan · Indonesia)"},
+                    {"id": "id-ID-ArdiNeural", "label": "Ardi (Laki-laki · Indonesia)"},
+                ],
+            })
+        elif self.path.startswith("/api/tts_edge"):
+            cmd = _edge_tts_cmd()
+            if not cmd:
+                self._send_json(503, {"error": "edge-tts belum terpasang. Jalankan: pip install edge-tts"})
+                return
+            try:
+                parsed = urllib.parse.urlparse(self.path)
+                qs = urllib.parse.parse_qs(parsed.query)
+                q_text = (qs.get("q", [""])[0] or "").strip()[:600]
+                voice = (qs.get("voice", ["id-ID-GadisNeural"])[0] or "id-ID-GadisNeural").strip()
+                if voice not in ("id-ID-GadisNeural", "id-ID-ArdiNeural"):
+                    voice = "id-ID-GadisNeural"
+                if not q_text:
+                    self._send_json(400, {"error": "Teks kosong."})
+                    return
+                tmp_base = "/dev/shm" if os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK) else None
+                with tempfile.TemporaryDirectory(prefix="aiweb_tts_", dir=tmp_base) as td:
+                    out_mp3 = os.path.join(td, "out.mp3")
+                    proc = subprocess.run(
+                        cmd + ["--voice", voice, "--text", q_text, "--write-media", out_mp3],
+                        capture_output=True,
+                        timeout=18,
+                    )
+                    if proc.returncode != 0 or not os.path.isfile(out_mp3):
+                        err_txt = (proc.stderr.decode("utf-8", errors="ignore") or "").strip()[:180]
+                        self._send_json(502, {"error": f"Edge TTS gagal: {err_txt or 'exit ' + str(proc.returncode)}"})
+                        return
+                    with open(out_mp3, "rb") as af:
+                        audio_bytes = af.read(2 * 1024 * 1024)
+                if not audio_bytes:
+                    self._send_json(502, {"error": "Audio Edge TTS kosong."})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/mpeg")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(audio_bytes)))
+                self.end_headers()
+                self.wfile.write(audio_bytes)
+            except subprocess.TimeoutExpired:
+                self._send_json(504, {"error": "Edge TTS timeout."})
+            except Exception as e:
+                self._send_json(502, {"error": f"Edge TTS gagal: {e}"})
         elif self.path.startswith("/api/tts"):
             try:
                 parsed = urllib.parse.urlparse(self.path)
