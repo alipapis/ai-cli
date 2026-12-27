@@ -2362,6 +2362,19 @@ HTML_PAGE = r"""<!doctype html>
     background: var(--accent); border: 2px solid var(--bg); cursor: pointer;
   }
   .voice-range-val { min-width: 44px; text-align: right; font-size: 13px; font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
+  .tts-tw {
+    border-radius: 2px;
+    background-image: linear-gradient(var(--accent), var(--accent));
+    background-repeat: no-repeat;
+    background-position: 0 100%;
+    background-size: 0% 2px;
+    padding-bottom: 1px;
+    transition: background-color 160ms ease;
+  }
+  .tts-tw.tts-sent-active {
+    background-color: color-mix(in srgb, var(--accent) 11%, transparent);
+    background-size: var(--p, 0%) 2px;
+  }
   #skillsFormView .set-textarea { min-height: 220px; }
   @keyframes micPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .75; transform: scale(1.06); } }
   .menu-toggle-pill {
@@ -3287,6 +3300,14 @@ HTML_PAGE = r"""<!doctype html>
           <label for="voiceIdleSecInput">Batas mati otomatis saat hening (detik)</label>
           <input id="voiceIdleSecInput" class="setting-num" type="number" min="5" max="180" step="5" value="30">
           <span class="setting-sub">Default: 30 detik (rentang 5 – 180 detik). Klik tombol mic kapan saja untuk mematikan manual.</span>
+        </div>
+        <div class="setting-row">
+          <label for="voiceLineOffsetInput">Koreksi geser waktu garis kalimat (detik)</label>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <input id="voiceLineOffsetInput" class="setting-num" type="number" min="-1" max="1" step="0.1" value="0.2">
+            <span id="voiceLineOffsetHint" style="font-size:12px;color:var(--muted)">+0.2 dtk (garis sedikit di depan suara)</span>
+          </div>
+          <span class="setting-sub">Rentang -1.0 s.d. +1.0 dtk (kelipatan 0.1). Default: +0.2 dtk. Scroll manual mematikan auto-scroll, suara &amp; garis tetap aktif.</span>
         </div>
         <div class="guide-box" style="margin-top:8px">
           <h4>Status Suara (TTS)</h4>
@@ -4739,7 +4760,19 @@ const agentChipOff = document.getElementById("agentChipOff");
 const agentMenuPill = document.getElementById("agentMenuPill");
 let agentEnabled = false;
 let agentConfig = { maxSteps: 5, instructions: "" };
-let voiceConfig = { provider: "google", speedOffset: 0.5, volume: 100, idleTimeoutSec: 30 };
+let voiceConfig = { provider: "google", speedOffset: 0.5, volume: 100, idleTimeoutSec: 30, lineOffsetSec: 0.2 };
+function _normalizeLineOffset(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 0.2;
+  const clamped = Math.max(-1, Math.min(1, n));
+  return Math.round(clamped * 10) / 10;
+}
+function _formatLineOffsetHint(val) {
+  const o = _normalizeLineOffset(val);
+  if (o > 0) return `+${o.toFixed(1)} dtk (garis sedikit di depan suara)`;
+  if (o < 0) return `${o.toFixed(1)} dtk (garis sedikit di belakang suara)`;
+  return `0.0 dtk (tepat sesuai estimasi audio)`;
+}
 function _getVoiceProvider() {
   return voiceConfig.provider === "browser" ? "browser" : "google";
 }
@@ -4850,6 +4883,180 @@ function _updateVoiceModeUI() {
 }
 let _activeTtsAudio = null;
 let _ttsRunId = 0;
+let _ttsRafId = 0;
+let _ttsAutoScroll = true;
+let _ttsLastScrollAt = 0;
+let _ttsHighlightState = null;
+
+(function _bindTtsManualScrollStop() {
+  if (!chatEl) return;
+  const cancelAutoScroll = () => { if (_voiceSpeaking && _ttsAutoScroll) _ttsAutoScroll = false; };
+  chatEl.addEventListener("wheel", cancelAutoScroll, { passive: true });
+  chatEl.addEventListener("touchmove", cancelAutoScroll, { passive: true });
+  chatEl.addEventListener("pointerdown", (e) => {
+    if (e.clientX >= chatEl.getBoundingClientRect().right - 22) cancelAutoScroll();
+  }, { passive: true });
+})();
+
+function _ttsNormWord(s) {
+  return String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+function _clearTtsHighlight() {
+  if (_ttsRafId) { cancelAnimationFrame(_ttsRafId); _ttsRafId = 0; }
+  const st = _ttsHighlightState;
+  _ttsHighlightState = null;
+  if (!st || !st.tokens || !st.tokens.length) return;
+  const parents = new Set();
+  for (const tk of st.tokens) {
+    if (tk.el && tk.el.parentNode) {
+      parents.add(tk.el.parentNode);
+      tk.el.parentNode.replaceChild(document.createTextNode(tk.text), tk.el);
+    }
+  }
+  parents.forEach(p => { try { p.normalize(); } catch {} });
+}
+function _prepareTtsDom(rootEl) {
+  _clearTtsHighlight();
+  if (!rootEl) return null;
+  const skipSel = "pre, code, .katex, .msg-meta, .msg-actions, .ai-actions, .code-head, button, script, style, svg";
+  const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+      const p = node.parentElement;
+      if (!p || p.closest(skipSel)) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    }
+  });
+  const textNodes = [];
+  let n;
+  while ((n = walker.nextNode())) textNodes.push(n);
+  const tokens = [];
+  for (const tn of textNodes) {
+    const parts = tn.nodeValue.split(/(\s+)/);
+    if (parts.length === 1 && !parts[0]) continue;
+    const frag = document.createDocumentFragment();
+    let changed = false;
+    for (const part of parts) {
+      if (!part) continue;
+      if (/^\s+$/.test(part)) {
+        frag.appendChild(document.createTextNode(part));
+      } else {
+        const sp = document.createElement("span");
+        sp.className = "tts-tw";
+        sp.textContent = part;
+        frag.appendChild(sp);
+        tokens.push({ el: sp, text: part, norm: _ttsNormWord(part), weight: Math.max(1, part.length) });
+        changed = true;
+      }
+    }
+    if (changed && tn.parentNode) tn.parentNode.replaceChild(frag, tn);
+  }
+  _ttsHighlightState = { rootEl, tokens, cursor: 0, activeFrom: -1, activeTo: -1 };
+  return _ttsHighlightState;
+}
+function _findChunkTokenRange(st, chunkText) {
+  if (!st || !st.tokens.length) return null;
+  const words = String(chunkText || "").split(/\s+/).map(_ttsNormWord).filter(Boolean);
+  if (!words.length) return null;
+  const tokens = st.tokens;
+  const anchor = words[0];
+  const anchor2 = words[1] || "";
+  let start = -1;
+  const searchEnd = Math.min(tokens.length, st.cursor + 90);
+  for (let i = st.cursor; i < searchEnd; i++) {
+    if (tokens[i].norm === anchor) {
+      if (!anchor2 || (i + 1 < tokens.length && tokens[i + 1].norm === anchor2)) {
+        start = i;
+        break;
+      }
+    }
+  }
+  if (start === -1) {
+    for (let i = st.cursor; i < tokens.length; i++) {
+      if (tokens[i].norm === anchor) { start = i; break; }
+    }
+  }
+  if (start === -1) return null;
+  let ti = start;
+  let wi = 0;
+  let matchedEnd = start;
+  while (ti < tokens.length && wi < words.length) {
+    if (!tokens[ti].norm) { ti++; continue; }
+    if (tokens[ti].norm === words[wi]) {
+      matchedEnd = ti;
+      wi++;
+      ti++;
+    } else if (ti + 1 < tokens.length && tokens[ti + 1].norm === words[wi]) {
+      matchedEnd = ti + 1;
+      wi++;
+      ti += 2;
+    } else {
+      wi++;
+    }
+  }
+  st.cursor = Math.min(tokens.length - 1, matchedEnd + 1);
+  return { from: start, to: Math.max(start, matchedEnd) };
+}
+function _setActiveSentenceRange(st, range) {
+  if (!st) return;
+  if (st.activeFrom >= 0) {
+    for (let i = st.activeFrom; i <= st.activeTo; i++) {
+      const tk = st.tokens[i];
+      if (tk && tk.el) {
+        tk.el.classList.remove("tts-sent-active");
+        tk.el.style.removeProperty("--p");
+      }
+    }
+  }
+  if (!range) { st.activeFrom = -1; st.activeTo = -1; return; }
+  st.activeFrom = range.from;
+  st.activeTo = range.to;
+  for (let i = range.from; i <= range.to; i++) {
+    const tk = st.tokens[i];
+    if (tk && tk.el) {
+      tk.el.classList.add("tts-sent-active");
+      tk.el.style.setProperty("--p", "0%");
+    }
+  }
+  _maybeAutoScrollToEl(st.tokens[range.from]?.el, true);
+}
+function _maybeAutoScrollToEl(el, forceCheck = false) {
+  if (!_ttsAutoScroll || !el || !chatEl) return;
+  const now = performance.now();
+  if (!forceCheck && now - _ttsLastScrollAt < 260) return;
+  const cRect = chatEl.getBoundingClientRect();
+  const eRect = el.getBoundingClientRect();
+  const topBound = cRect.top + Math.min(90, cRect.height * 0.18);
+  const botBound = cRect.bottom - Math.min(130, cRect.height * 0.28);
+  if (eRect.bottom > botBound || eRect.top < topBound) {
+    _ttsLastScrollAt = now;
+    const targetTop = chatEl.scrollTop + (eRect.top - cRect.top) - Math.min(140, cRect.height * 0.30);
+    chatEl.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
+  }
+}
+function _paintActiveSentenceProgress(st, range, prog) {
+  if (!st || !range) return;
+  const p = Math.max(0, Math.min(1, prog));
+  let totalW = 0;
+  for (let i = range.from; i <= range.to; i++) totalW += st.tokens[i].weight;
+  if (totalW <= 0) return;
+  const targetW = totalW * p;
+  let acc = 0;
+  let leadEl = st.tokens[range.from]?.el;
+  for (let i = range.from; i <= range.to; i++) {
+    const tk = st.tokens[i];
+    const nextAcc = acc + tk.weight;
+    let pct = 0;
+    if (targetW >= nextAcc) pct = 100;
+    else if (targetW > acc) {
+      pct = Math.round(((targetW - acc) / tk.weight) * 100);
+      leadEl = tk.el;
+    }
+    if (tk.el) tk.el.style.setProperty("--p", `${pct}%`);
+    acc = nextAcc;
+  }
+  _maybeAutoScrollToEl(leadEl, false);
+}
 function _splitSpeechChunks(text, maxLen = 175) {
   const clean = String(text || "").replace(/\s+/g, " ").trim();
   if (!clean) return [];
@@ -4885,26 +5092,34 @@ function _splitSpeechChunks(text, maxLen = 175) {
 function _stopVoiceTTS() {
   _ttsRunId++;
   _voiceSpeaking = false;
+  if (_ttsRafId) { cancelAnimationFrame(_ttsRafId); _ttsRafId = 0; }
   if (_activeTtsAudio) {
     try { _activeTtsAudio.pause(); _activeTtsAudio.src = ""; } catch {}
     _activeTtsAudio = null;
   }
   try { if ("speechSynthesis" in window) window.speechSynthesis.cancel(); } catch {}
+  _clearTtsHighlight();
   if (micBtn) micBtn.classList.remove("speaking");
 }
-function _playGoogleTts(spokenText, onDone, onFail) {
+function _playGoogleTts(spokenText, onDone, onFail, targetEl = null) {
   const chunks = _splitSpeechChunks(spokenText, 175);
   if (!chunks.length) { if (onDone) onDone(); return; }
   const runId = ++_ttsRunId;
+  const hlState = targetEl ? _prepareTtsDom(targetEl) : null;
   let i = 0;
   const playNext = () => {
     if (runId !== _ttsRunId) return;
+    if (_ttsRafId) { cancelAnimationFrame(_ttsRafId); _ttsRafId = 0; }
     if (i >= chunks.length) {
       _activeTtsAudio = null;
+      _clearTtsHighlight();
       if (onDone) onDone();
       return;
     }
-    const url = `/api/tts?tl=id&q=${encodeURIComponent(chunks[i++])}`;
+    const chunkText = chunks[i++];
+    const range = hlState ? _findChunkTokenRange(hlState, chunkText) : null;
+    if (hlState) _setActiveSentenceRange(hlState, range);
+    const url = `/api/tts?tl=id&q=${encodeURIComponent(chunkText)}`;
     const audio = new Audio(url);
     _activeTtsAudio = audio;
     audio.volume = Math.max(0, Math.min(1, (Number(voiceConfig.volume) || 0) / 100));
@@ -4913,17 +5128,41 @@ function _playGoogleTts(spokenText, onDone, onFail) {
     try { audio.preservesPitch = true; } catch {}
     try { audio.webkitPreservesPitch = true; } catch {}
     try { audio.mozPreservesPitch = true; } catch {}
-    audio.onended = playNext;
+    const tick = () => {
+      if (runId !== _ttsRunId || _activeTtsAudio !== audio) return;
+      if (hlState && range) {
+        const dur = audio.duration;
+        const off = _normalizeLineOffset(voiceConfig.lineOffsetSec);
+        if (Number.isFinite(dur) && dur > 0) {
+          const eff = Math.max(0, (audio.currentTime || 0) + off);
+          _paintActiveSentenceProgress(hlState, range, eff / dur);
+        }
+      }
+      _ttsRafId = requestAnimationFrame(tick);
+    };
+    audio.onplaying = () => {
+      if (runId !== _ttsRunId) return;
+      if (_ttsRafId) cancelAnimationFrame(_ttsRafId);
+      _ttsRafId = requestAnimationFrame(tick);
+    };
+    audio.onended = () => {
+      if (hlState && range) _paintActiveSentenceProgress(hlState, range, 1);
+      playNext();
+    };
     audio.onerror = () => {
       if (runId !== _ttsRunId) return;
+      if (_ttsRafId) { cancelAnimationFrame(_ttsRafId); _ttsRafId = 0; }
       _activeTtsAudio = null;
+      _clearTtsHighlight();
       if (onFail) onFail();
     };
     const p = audio.play();
     if (p && typeof p.catch === "function") {
       p.catch(() => {
         if (runId !== _ttsRunId) return;
+        if (_ttsRafId) { cancelAnimationFrame(_ttsRafId); _ttsRafId = 0; }
         _activeTtsAudio = null;
+        _clearTtsHighlight();
         if (onFail) onFail();
       });
     }
@@ -4957,7 +5196,7 @@ function _cleanForSpeech(md) {
     .replace(/\s+/g, " ")
     .trim();
 }
-function _speakBrowserFallback(spoken, onFinish) {
+function _speakBrowserFallback(spoken, onFinish, targetEl = null) {
   if (!("speechSynthesis" in window)) {
     statusLine.textContent = "Suara gagal (Google TTS offline & browser TTS tidak tersedia).";
     _voiceSpeaking = false; _voiceLoopActive = false; _updateVoiceModeUI();
@@ -4976,8 +5215,27 @@ function _speakBrowserFallback(spoken, onFinish) {
     u.rate = _getVoicePlaybackRate();
     u.volume = Math.max(0, Math.min(1, (Number(voiceConfig.volume) || 0) / 100));
     if (info.best) u.voice = info.best;
-    u.onend = onFinish;
+    const hlState = targetEl ? _prepareTtsDom(targetEl) : null;
+    const range = hlState && hlState.tokens.length ? { from: 0, to: hlState.tokens.length - 1 } : null;
+    if (hlState && range) _setActiveSentenceRange(hlState, range);
+    const estDurSec = Math.max(1.2, spoken.length / (13 * Math.max(0.5, u.rate || 1)));
+    const startMs = performance.now();
+    const runId = _ttsRunId;
+    const tick = () => {
+      if (runId !== _ttsRunId) return;
+      if (hlState && range) {
+        const elapsed = ((performance.now() - startMs) / 1000) + _normalizeLineOffset(voiceConfig.lineOffsetSec);
+        _paintActiveSentenceProgress(hlState, range, Math.max(0, elapsed / estDurSec));
+      }
+      _ttsRafId = requestAnimationFrame(tick);
+    };
+    u.onstart = () => { if (runId === _ttsRunId) _ttsRafId = requestAnimationFrame(tick); };
+    u.onend = () => {
+      _clearTtsHighlight();
+      if (onFinish) onFinish();
+    };
     u.onerror = () => {
+      _clearTtsHighlight();
       _voiceSpeaking = false;
       if (micBtn) micBtn.classList.remove("speaking");
       statusLine.textContent = "Gagal membacakan suara TTS.";
@@ -4989,14 +5247,16 @@ function _speakBrowserFallback(spoken, onFinish) {
     _updateVoiceModeUI();
   }
 }
-function _speakVoiceLoopReply(replyMd) {
+function _speakVoiceLoopReply(replyMd, targetEl = null) {
   if (!_voiceLoopActive || voiceMode !== "two-way") return;
   const spoken = _cleanForSpeech(replyMd);
   if (!spoken) {
     if (_voiceLoopActive && !isSending) setTimeout(() => { if (_voiceLoopActive) _startVoiceCapture(); }, 450);
     return;
   }
+  _ttsAutoScroll = true;
   const finish = () => {
+    _clearTtsHighlight();
     _voiceSpeaking = false;
     if (micBtn) micBtn.classList.remove("speaking");
     _updateVoiceModeUI();
@@ -5011,7 +5271,7 @@ function _speakVoiceLoopReply(replyMd) {
   const rate = _getVoicePlaybackRate();
   if (prov === "browser") {
     statusLine.textContent = `Membacakan jawaban · Browser Lokal (${rate}x · vol ${voiceConfig.volume}%)... klik mic untuk berhenti`;
-    _speakBrowserFallback(spoken, finish);
+    _speakBrowserFallback(spoken, finish, targetEl);
     return;
   }
   statusLine.textContent = `Membacakan jawaban · Google TTS (${rate}x · vol ${voiceConfig.volume}%)... klik mic untuk berhenti`;
@@ -5021,8 +5281,9 @@ function _speakVoiceLoopReply(replyMd) {
     () => {
       if (!_voiceLoopActive) return;
       statusLine.textContent = "Google TTS tidak terjangkau, beralih ke TTS browser...";
-      _speakBrowserFallback(spoken, finish);
-    }
+      _speakBrowserFallback(spoken, finish, targetEl);
+    },
+    targetEl
   );
 }
 function _handleVoiceTranscript(txt) {
@@ -6148,7 +6409,7 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
       renderMermaidIn(aDiv); renderMathIn(aDiv);
       statusLine.textContent = `${data.provider} (${data.elapsed}s)`;
       if (_voiceLoopActive && voiceMode === "two-way") {
-        setTimeout(() => _speakVoiceLoopReply(data.reply), 120);
+        setTimeout(() => _speakVoiceLoopReply(data.reply, aDiv), 120);
       }
     }
     persistState();
@@ -6241,6 +6502,12 @@ function showSettingsView(viewId) {
     if (vSpEff) vSpEff.textContent = `+${normOff.toFixed(2)}x → ${(1 + normOff).toFixed(2)}x kecepatan asli`;
     if (vr) vr.value = voiceConfig.volume;
     if (vv) vv.textContent = `${voiceConfig.volume}%`;
+    const vLo = document.getElementById("voiceLineOffsetInput");
+    const vLoH = document.getElementById("voiceLineOffsetHint");
+    const lo = _normalizeLineOffset(voiceConfig.lineOffsetSec);
+    voiceConfig.lineOffsetSec = lo;
+    if (vLo) vLo.value = lo.toFixed(1);
+    if (vLoH) vLoH.textContent = _formatLineOffsetHint(lo);
     if (vi) vi.value = voiceConfig.idleTimeoutSec;
     if (vt) vt.textContent = _formatVoiceStatusText();
     if (vm) vm.textContent = "";
@@ -6446,10 +6713,12 @@ importFileInput.onchange = async () => {
       const vs = data.voiceConfig.speedOffset;
       const vv = Number(data.voiceConfig.volume);
       const vi = Number(data.voiceConfig.idleTimeoutSec);
+      const vl = data.voiceConfig.lineOffsetSec;
       if (vp === "google" || vp === "browser") voiceConfig.provider = vp;
       if (vs !== undefined && Number.isFinite(Number(vs))) voiceConfig.speedOffset = _normalizeSpeedOffset(vs);
       if (Number.isFinite(vv) && vv >= 0 && vv <= 100) voiceConfig.volume = Math.round(vv);
       if (Number.isFinite(vi) && vi >= 5 && vi <= 180) voiceConfig.idleTimeoutSec = Math.round(vi);
+      if (vl !== undefined && Number.isFinite(Number(vl))) voiceConfig.lineOffsetSec = _normalizeLineOffset(vl);
     }
     if (data.agentConfig && typeof data.agentConfig === "object") {
       const ms = parseInt(data.agentConfig.maxSteps, 10);
@@ -7209,6 +7478,8 @@ document.addEventListener("keydown", (e) => {
   const vr = document.getElementById("voiceVolumeRange");
   const vv = document.getElementById("voiceVolumeVal");
   const vi = document.getElementById("voiceIdleSecInput");
+  const vLo = document.getElementById("voiceLineOffsetInput");
+  const vLoH = document.getElementById("voiceLineOffsetHint");
   const vt = document.getElementById("voiceTtsStatus");
   const vm = document.getElementById("voiceSaveMsg");
   const testBtn = document.getElementById("voiceTestBtn");
@@ -7242,6 +7513,19 @@ document.addEventListener("keydown", (e) => {
       const norm = _normalizeSpeedOffset(vSp.value);
       vSp.value = norm.toFixed(2);
       onSpeedInput();
+    });
+  }
+  if (vLo) {
+    const onLo = () => {
+      const o = _normalizeLineOffset(vLo.value);
+      voiceConfig.lineOffsetSec = o;
+      if (vLoH) vLoH.textContent = _formatLineOffsetHint(o);
+    };
+    vLo.addEventListener("input", onLo);
+    vLo.addEventListener("change", () => {
+      const o = _normalizeLineOffset(vLo.value);
+      vLo.value = o.toFixed(1);
+      onLo();
     });
   }
   if (vr && vv) {
@@ -7313,16 +7597,20 @@ document.addEventListener("keydown", (e) => {
       const off = _normalizeSpeedOffset(vSp ? vSp.value : 0.5);
       const vol = parseInt(vr ? vr.value : "100", 10);
       const sec = parseInt(vi ? vi.value : "30", 10);
+      const lo = _normalizeLineOffset(vLo ? vLo.value : 0.2);
       voiceConfig.provider = prov;
       voiceConfig.speedOffset = off;
       voiceConfig.volume = Number.isFinite(vol) ? Math.max(0, Math.min(100, vol)) : 100;
       voiceConfig.idleTimeoutSec = Number.isFinite(sec) ? Math.max(5, Math.min(180, sec)) : 30;
+      voiceConfig.lineOffsetSec = lo;
       _syncVoiceProvider(prov);
       if (vSp) vSp.value = off.toFixed(2);
       _updateSpeedLabel(off);
       if (vr) vr.value = voiceConfig.volume;
       if (vv) vv.textContent = `${voiceConfig.volume}%`;
       if (vi) vi.value = voiceConfig.idleTimeoutSec;
+      if (vLo) vLo.value = lo.toFixed(1);
+      if (vLoH) vLoH.textContent = _formatLineOffsetHint(lo);
       if (vt) vt.textContent = _formatVoiceStatusText(prov);
       updateSettingsSummaries();
       const provLbl = prov === "browser" ? "Browser Lokal" : "Google Translate";
@@ -7331,13 +7619,15 @@ document.addEventListener("keydown", (e) => {
   }
   if (resetBtn) {
     resetBtn.onclick = () => {
-      voiceConfig = { provider: "google", speedOffset: 0.5, volume: 100, idleTimeoutSec: 30 };
+      voiceConfig = { provider: "google", speedOffset: 0.5, volume: 100, idleTimeoutSec: 30, lineOffsetSec: 0.2 };
       _syncVoiceProvider("google");
       if (vSp) vSp.value = "0.50";
       _updateSpeedLabel(0.5);
       if (vr) vr.value = 100;
       if (vv) vv.textContent = "100%";
       if (vi) vi.value = 30;
+      if (vLo) vLo.value = "0.2";
+      if (vLoH) vLoH.textContent = _formatLineOffsetHint(0.2);
       if (vt) vt.textContent = _formatVoiceStatusText("google");
       updateSettingsSummaries();
       if (vm) { vm.style.color = "var(--ok)"; vm.textContent = "Direset ke default (Google Translate · +0.50x/1.50x · vol 100% · 30 dtk)."; }
