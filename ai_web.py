@@ -3713,6 +3713,22 @@ const DEFAULT_SKILLS = [
     route: "code",
     useWeb: false,
     prompt: "Pengguna baru pindah ke percakapan/project baru dan melampirkan file kode, catatan, atau riwayat kerja agar kamu memahami seluruh konteksnya sebelum melanjutkan.\n\nCatatan / permintaan tambahan pengguna:\n{{input}}\n\nTugasmu — pelajari SELURUH isi lampiran secara menyeluruh tanpa melompati bagian penting (jika ada bagian yang terpotong/tidak terbaca, sebutkan secara jujur tanpa menebak):\n1. **Ringkasan Tujuan & Teknologi** — jelaskan proyek/dokumen ini tentang apa, bahasa/versi/library yang dipakai, dan target lingkungannya (jika terlihat dari file).\n2. **Peta Isi & Komponen Utama** — daftarkan file, modul, fungsi, variabel, atau bagian penting beserta perannya secara ringkas.\n3. **Status Terkini** — pisahkan dengan jelas bagian yang sudah berjalan/selesai vs bug, error, bagian terpotong, atau hal yang belum selesai (sebutkan lokasi/baris/nama fungsi bila ada).\n4. **Batasan & Gaya yang Harus Dipertahankan** — catat aturan teknis, penamaan, atau arsitektur yang sudah dipakai agar perubahan berikutnya tetap konsisten.\n5. **Siap Lanjut** — jika pengguna belum meminta perbaikan spesifik, JANGAN menulis ulang kode dulu; cukup konfirmasi bahwa konteks sudah dipahami dan ajukan 1–3 langkah lanjutan paling logis. Jika pengguna sudah menulis permintaan spesifik di atas, langsung kerjakan setelah ringkasan singkat (ubah hanya bagian yang relevan)."
+  },
+  {
+    cmd: "riset",
+    name: "Riset Cepat & Lintas Ilmu",
+    focus: "auto",
+    route: "chat",
+    useWeb: true,
+    prompt: "Lakukan riset objektif mengenai pertanyaan/topik berikut (mulai dari rasa penasaran ringan sehari-hari hingga pertanyaan ilmiah):\n{{input}}\n\nSusun jawaban ringkas dan berbasis bukti:\n1. **Jawaban Inti** — nyatakan langsung secara jujur: fakta, mitos, sebagian benar, atau belum ada bukti cukup.\n2. **Kaitan dengan Ilmu Pengetahuan** — jelaskan mekanisme sebab-akibat dan hubungkan ke bidang ilmu yang relevan (sains alam, sosial, sejarah, teknologi, atau humaniora) jika memang ada kaitannya secara ilmiah; jangan memaksakan hubungan yang tidak berdasar.\n3. **Bukti & Perbedaan Pandangan** — pisahkan fakta yang mapan dari teori, hipotesis, atau perdebatan yang masih terbuka. Jika hasil web tersedia, sertakan [Selengkapnya](URL).\n4. **Miskonsepsi Umum (bila ada)** — luruskan anggapan populer yang sering keliru secara singkat.\n5. **Eksplorasi Lanjutan** — tutup dengan 1–2 pertanyaan menarik bila pengguna ingin menggali lebih dalam."
+  },
+  {
+    cmd: "mentor",
+    name: "Guru & Mentor Adaptif",
+    focus: "auto",
+    route: "chat",
+    useWeb: false,
+    prompt: "Bertindaklah sebagai mentor pribadi yang sabar, logis, dan fleksibel untuk membantu pengguna memahami topik berikut:\n{{input}}\n\nMetode mengajar adaptif (berlaku untuk bidang apa pun):\n1. **Deteksi Fondasi Prasyarat** — identifikasi konsep dasar yang perlu dipahami dulu (bisa lintas disiplin ilmu bila relevan) sebelum masuk ke istilah lanjutan. Jangan mengasumsikan pengguna sudah tahu dasar tersebut.\n2. **Jembatani dengan Logika & Analogi Nyata** — jelaskan fondasi itu secara singkat lewat contoh konkret sehari-hari, lalu tekankan **alasan logis kenapa** mekanismenya bekerja seperti itu (bukan sekadar definisi hafalan).\n3. **Masuk ke Topik Utama Bertahap** — hubungkan kembali fondasi tadi ke inti pertanyaan pengguna secara runtut, satu langkah jelas per bagian agar tidak membanjiri informasi.\n4. **Koreksi Asumsi dengan Jelas** — jika ada premis atau pemahaman pengguna yang keliru, luruskan langsung beserta alasannya.\n5. **Cek Pemahaman Ringan** — tutup dengan 1 pertanyaan singkat atau pilihan arah belajar berikutnya untuk menyesuaikan penjelasan pada balasan selanjutnya."
   }
 ];
 let skillsState = DEFAULT_SKILLS.map(s => ({ ...s }));
