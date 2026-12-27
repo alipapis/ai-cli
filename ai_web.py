@@ -2311,12 +2311,14 @@ HTML_PAGE = r"""<!doctype html>
     color: #fff; background: #d9534f;
     animation: micPulse 1.1s infinite ease-in-out;
   }
-  #voiceModeMenu { min-width: 230px; right: 0; left: auto; bottom: calc(100% + 10px); padding: 6px; }
+  #voiceModeMenu { min-width: 260px; right: 0; left: auto; bottom: calc(100% + 10px); padding: 6px; }
+  #voiceModeMenu.open { display: flex; flex-direction: column; gap: 4px; }
   #voiceModeMenu .dd-item {
-    display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
-    padding: 8px 10px; border-radius: 9px; width: 100%;
+    display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 3px;
+    height: auto; min-height: 44px; white-space: normal; line-height: 1.35;
+    padding: 9px 11px; border-radius: 10px; width: 100%;
   }
-  #voiceModeMenu .dd-sub { font-size: 11px; color: var(--muted); font-weight: 400; line-height: 1.3; }
+  #voiceModeMenu .dd-sub { font-size: 11px; color: var(--muted); font-weight: 400; line-height: 1.35; white-space: normal; }
   #voiceModeMenu .dd-item.active .dd-sub { color: var(--muted); }
   @media (max-width: 640px) {
     #voiceModeMenu { position: fixed; left: 12px; right: 12px; bottom: 84px; min-width: 0; width: auto; z-index: 80; }
@@ -2889,38 +2891,51 @@ HTML_PAGE = r"""<!doctype html>
   <div class="modal-backdrop" id="projectsModal" aria-hidden="true">
     <div class="modal" style="width:min(700px,100%)" role="dialog" aria-labelledby="projectsModalTitle">
       <div class="modal-head">
-        <span id="projectsModalTitle">Projects &amp; Memori Terisolasi</span>
-        <button class="theme-btn" id="closeProjectsBtn">Tutup</button>
-      </div>
-      <div style="font-size:12.5px;color:var(--muted);margin-bottom:12px">
-        Setiap project punya <b>petunjuk</b>, <b>memori</b>, dan <b>file referensi</b> sendiri yang terpisah dari chat umum &amp; project lain. Aman untuk RAM/microSD.
-      </div>
-      <div id="projectsList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px"></div>
-      <div class="set-card proj-form-card">
-        <div style="font-size:13px;font-weight:600;color:var(--text)" id="projFormTitle">+ Buat Project Baru</div>
-        <div class="skill-form-row">
-          <input id="projNameInput" class="set-input" placeholder="Nama project (cth: Trading QT Pine Script)">
-          <input id="projFocusInput" class="set-input" placeholder="Fokus default (opsional, cth: pemrograman)">
+        <div style="display:flex;align-items:center;gap:8px">
+          <button type="button" class="mini-btn" id="projBackBtn" style="display:none">‹ Kembali</button>
+          <h2 id="projectsModalTitle">Projects &amp; Memori Terisolasi</h2>
         </div>
-        <textarea id="projInstInput" class="set-textarea" rows="2" placeholder="Petunjuk khusus project (aturan gaya, tujuan, batasan teknis)..."></textarea>
-        <textarea id="projMemInput" class="set-textarea" rows="2" placeholder="Memori khusus project (1 fakta per baris; terisolasi dari project lain)..."></textarea>
-        <label class="proj-check">
-          <input type="checkbox" id="projIncludeGlobal">
-          <span>Ikutkan Memori Global dari Pengaturan (default mati agar benar-benar terisolasi)</span>
-        </label>
-        <div style="display:flex;flex-direction:column;gap:6px;margin-top:2px">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-            <span style="font-size:12px;font-weight:600;color:var(--text)">File Referensi Project (teks/kode)</span>
-            <div style="display:flex;gap:6px;align-items:center">
-              <input type="file" id="projRefFileInput" multiple accept=".txt,.md,.py,.js,.ts,.json,.csv,.pine,.html,.css,.sh,.sql,.yaml,.yml" hidden>
-              <button type="button" class="mini-btn" id="projRefUploadBtn">+ Upload File</button>
-            </div>
+        <div style="display:flex;align-items:center;gap:6px">
+          <button type="button" class="btn-primary" style="padding:5px 12px;font-size:12px" id="projOpenAddBtn">+ Tambah Project</button>
+          <button type="button" class="mini-btn" id="closeProjectsBtn">Tutup</button>
+        </div>
+      </div>
+
+      <div id="projectsListView">
+        <div style="font-size:12.5px;color:var(--muted);margin-bottom:12px;line-height:1.5">
+          Setiap project punya <b>petunjuk</b>, <b>memori</b>, dan <b>file referensi</b> sendiri yang terpisah dari chat umum &amp; project lain. Aman untuk RAM/microSD.
+        </div>
+        <div id="projectsList" style="display:flex;flex-direction:column;gap:8px"></div>
+      </div>
+
+      <div id="projectsFormView" style="display:none">
+        <div class="set-card proj-form-card" style="margin-bottom:4px">
+          <div class="skill-form-row">
+            <input id="projNameInput" class="set-input" placeholder="Nama project (cth: Trading QT Pine Script)">
+            <input id="projFocusInput" class="set-input" placeholder="Fokus default (opsional, cth: pemrograman)">
           </div>
-          <div id="projRefsList" style="display:flex;flex-direction:column;gap:4px"></div>
-        </div>
-        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
-          <button type="button" class="btn-ghost" id="projCancelEditBtn" style="display:none">Batal edit</button>
-          <button type="button" class="btn-primary" id="projSaveBtn">+ Simpan Project</button>
+          <textarea id="projInstInput" class="set-textarea" rows="4" placeholder="Petunjuk khusus project (aturan gaya, tujuan, batasan teknis)..."></textarea>
+          <textarea id="projMemInput" class="set-textarea" rows="4" placeholder="Memori khusus project (1 fakta per baris; terisolasi dari project lain)..."></textarea>
+          <label class="proj-check">
+            <input type="checkbox" id="projIncludeGlobal">
+            <span>Ikutkan Memori Global dari Pengaturan (default mati agar benar-benar terisolasi)</span>
+          </label>
+          <div style="display:flex;flex-direction:column;gap:6px;margin-top:4px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <span style="font-size:12px;font-weight:600;color:var(--text)">File Referensi Project (teks/kode)</span>
+              <div style="display:flex;gap:6px;align-items:center">
+                <input type="file" id="projRefFileInput" multiple accept=".txt,.md,.py,.js,.ts,.json,.csv,.pine,.html,.css,.sh,.sql,.yaml,.yml" hidden>
+                <button type="button" class="mini-btn" id="projRefUploadBtn">+ Upload File</button>
+              </div>
+            </div>
+            <div id="projRefsList" style="display:flex;flex-direction:column;gap:4px"></div>
+          </div>
+          <div style="display:flex;gap:6px;justify-content:flex-end;align-items:center;margin-top:8px;flex-wrap:wrap">
+            <button type="button" class="btn-danger-ghost" id="projDeleteBtn" style="display:none">Hapus</button>
+            <button type="button" class="mini-btn" id="projResetBtn" style="display:none">Reset</button>
+            <button type="button" class="mini-btn" id="projCancelEditBtn">Batal</button>
+            <button type="button" class="btn-primary" style="padding:6px 14px;font-size:12.5px" id="projSaveBtn">Simpan Project</button>
+          </div>
         </div>
       </div>
     </div>
@@ -6598,12 +6613,16 @@ window.pickSlash = (cmd) => {
 
 // ---- Tahap 3: Projects & Memori Terisolasi ----
 const projectsModal = document.getElementById("projectsModal");
+const projectsModalTitle = document.getElementById("projectsModalTitle");
+const projectsListView = document.getElementById("projectsListView");
+const projectsFormView = document.getElementById("projectsFormView");
+const projBackBtn = document.getElementById("projBackBtn");
+const projOpenAddBtn = document.getElementById("projOpenAddBtn");
 const projectsCountEl = document.getElementById("projectsCount");
 const projectsListEl = document.getElementById("projectsList");
 const activeProjChip = document.getElementById("activeProjChip");
 const activeProjName = document.getElementById("activeProjName");
 const exitProjBtn = document.getElementById("exitProjBtn");
-const projFormTitle = document.getElementById("projFormTitle");
 const projNameInput = document.getElementById("projNameInput");
 const projFocusInput = document.getElementById("projFocusInput");
 const projInstInput = document.getElementById("projInstInput");
@@ -6611,8 +6630,28 @@ const projMemInput = document.getElementById("projMemInput");
 const projIncludeGlobal = document.getElementById("projIncludeGlobal");
 const projRefsList = document.getElementById("projRefsList");
 const projRefFileInput = document.getElementById("projRefFileInput");
+const projDeleteBtn = document.getElementById("projDeleteBtn");
+const projResetBtn = document.getElementById("projResetBtn");
 const projCancelEditBtn = document.getElementById("projCancelEditBtn");
+const projSaveBtn = document.getElementById("projSaveBtn");
 
+function showProjectsView(mode, titleText) {
+  const isForm = mode === "form";
+  if (projectsListView) projectsListView.style.display = isForm ? "none" : "block";
+  if (projectsFormView) projectsFormView.style.display = isForm ? "block" : "none";
+  if (projBackBtn) projBackBtn.style.display = isForm ? "inline-flex" : "none";
+  if (projOpenAddBtn) projOpenAddBtn.style.display = isForm ? "none" : "inline-flex";
+  if (projectsModalTitle) projectsModalTitle.textContent = titleText || (isForm ? "Buat Project Baru" : "Projects & Memori Terisolasi");
+}
+function _fillProjectForm(pr) {
+  projNameInput.value = pr.name || "";
+  projFocusInput.value = pr.focus || "";
+  projInstInput.value = pr.instructions || "";
+  projMemInput.value = (pr.memories || []).join("\n");
+  projIncludeGlobal.checked = !!pr.includeGlobalMemory;
+  draftProjRefs = (pr.refs || []).map(r => ({ name: r.name, content: r.content }));
+  renderProjDraftRefs();
+}
 function updateProjectsUI() {
   if (projectsCountEl) projectsCountEl.textContent = String(projectsState.length);
   const cur = getProjectById(activeProjectId);
@@ -6624,13 +6663,14 @@ function updateProjectsUI() {
 function resetProjectForm() {
   editingProjectId = null;
   draftProjRefs = [];
-  projFormTitle.textContent = "+ Buat Project Baru";
   projNameInput.value = "";
   projFocusInput.value = "";
   projInstInput.value = "";
   projMemInput.value = "";
   projIncludeGlobal.checked = false;
-  projCancelEditBtn.style.display = "none";
+  if (projDeleteBtn) projDeleteBtn.style.display = "none";
+  if (projResetBtn) projResetBtn.style.display = "none";
+  if (projSaveBtn) projSaveBtn.textContent = "Simpan Project";
   renderProjDraftRefs();
 }
 function renderProjDraftRefs() {
@@ -6651,7 +6691,7 @@ window.removeDraftProjRef = (i) => {
 function renderProjectsList() {
   if (!projectsListEl) return;
   if (!projectsState.length) {
-    projectsListEl.innerHTML = `<div style="font-size:12.5px;color:var(--muted);padding:6px 0">Belum ada project. Buat project pertama di bawah.</div>`;
+    projectsListEl.innerHTML = `<div style="font-size:12.5px;color:var(--muted);padding:10px 2px">Belum ada project tersimpan. Klik <strong>+ Tambah Project</strong> di kanan atas untuk membuat project pertama.</div>`;
     return;
   }
   projectsListEl.innerHTML = projectsState.map(pr => {
@@ -6664,9 +6704,8 @@ function renderProjectsList() {
         `<div><b style="font-size:13.5px;color:var(--text)">${esc(pr.name)}</b>` +
         `<div class="proj-meta">${chatCnt} chat · ${memCnt} memori · ${refCnt} referensi${pr.includeGlobalMemory ? " · ikut global" : " · terisolasi"}</div></div>` +
         `<div style="display:flex;gap:6px;flex-wrap:wrap">` +
-          `<button type="button" class="mini-btn" onclick="activateProject('${esc(pr.id)}')">${isAct ? "Aktif" : "Aktifkan"}</button>` +
+          `<button type="button" class="btn-primary" style="padding:4px 10px;font-size:11.5px" onclick="activateProject('${esc(pr.id)}')">${isAct ? "Aktif" : "Aktifkan"}</button>` +
           `<button type="button" class="mini-btn" onclick="editProject('${esc(pr.id)}')">Edit</button>` +
-          `<button type="button" class="mini-btn" onclick="deleteProject('${esc(pr.id)}')">Hapus</button>` +
         `</div>` +
       `</div>` +
       (pr.instructions ? `<div style="font-size:12px;color:var(--muted);white-space:pre-wrap;max-height:54px;overflow:hidden">${esc(pr.instructions.slice(0, 180))}${pr.instructions.length > 180 ? "…" : ""}</div>` : "") +
@@ -6696,15 +6735,11 @@ window.editProject = (pid) => {
   const pr = getProjectById(pid);
   if (!pr) return;
   editingProjectId = pr.id;
-  projFormTitle.textContent = `Edit Project: ${pr.name}`;
-  projNameInput.value = pr.name || "";
-  projFocusInput.value = pr.focus || "";
-  projInstInput.value = pr.instructions || "";
-  projMemInput.value = (pr.memories || []).join("\n");
-  projIncludeGlobal.checked = !!pr.includeGlobalMemory;
-  draftProjRefs = (pr.refs || []).map(r => ({ name: r.name, content: r.content }));
-  projCancelEditBtn.style.display = "inline-flex";
-  renderProjDraftRefs();
+  _fillProjectForm(pr);
+  if (projDeleteBtn) projDeleteBtn.style.display = "inline-flex";
+  if (projResetBtn) projResetBtn.style.display = "inline-flex";
+  if (projSaveBtn) projSaveBtn.textContent = "Simpan Perubahan";
+  showProjectsView("form", `Edit Project: ${pr.name}`);
   projNameInput.focus();
 };
 window.deleteProject = (pid) => {
@@ -6714,11 +6749,30 @@ window.deleteProject = (pid) => {
   projectsState = projectsState.filter(x => x.id !== pid);
   sessions.forEach(s => { if (s.projectId === pid) s.projectId = null; });
   if (activeProjectId === pid) activeProjectId = null;
-  if (editingProjectId === pid) resetProjectForm();
+  resetProjectForm();
   updateProjectsUI();
   renderTabs();
   renderProjectsList();
+  showProjectsView("list");
   persistState();
+};
+if (projDeleteBtn) projDeleteBtn.onclick = () => { if (editingProjectId) window.deleteProject(editingProjectId); };
+if (projResetBtn) projResetBtn.onclick = () => {
+  if (!editingProjectId) return;
+  const pr = getProjectById(editingProjectId);
+  if (!pr) return;
+  _fillProjectForm(pr);
+  statusLine.textContent = `Form "${pr.name}" dikembalikan ke kondisi tersimpan`;
+};
+if (projOpenAddBtn) projOpenAddBtn.onclick = () => {
+  resetProjectForm();
+  showProjectsView("form", "Buat Project Baru");
+  projNameInput.focus();
+};
+if (projBackBtn) projBackBtn.onclick = () => {
+  resetProjectForm();
+  renderProjectsList();
+  showProjectsView("list");
 };
 if (exitProjBtn) {
   exitProjBtn.onclick = () => {
@@ -6732,8 +6786,9 @@ if (exitProjBtn) {
   };
 }
 document.getElementById("openProjectsBtn").onclick = () => {
+  resetProjectForm();
   renderProjectsList();
-  renderProjDraftRefs();
+  showProjectsView("list");
   projectsModal.classList.add("open");
   projectsModal.setAttribute("aria-hidden", "false");
 };
@@ -6747,7 +6802,11 @@ projectsModal.onclick = (e) => {
     projectsModal.setAttribute("aria-hidden", "true");
   }
 };
-projCancelEditBtn.onclick = resetProjectForm;
+projCancelEditBtn.onclick = () => {
+  resetProjectForm();
+  renderProjectsList();
+  showProjectsView("list");
+};
 document.getElementById("projRefUploadBtn").onclick = () => projRefFileInput.click();
 projRefFileInput.onchange = async () => {
   const files = Array.from(projRefFileInput.files || []);
@@ -6780,6 +6839,7 @@ document.getElementById("projSaveBtn").onclick = () => {
   resetProjectForm();
   updateProjectsUI();
   renderProjectsList();
+  showProjectsView("list");
   persistState();
 };
 document.addEventListener("keydown", (e) => {
