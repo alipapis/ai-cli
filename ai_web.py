@@ -4781,7 +4781,7 @@ function _inspectBrowserTts() {
   const voices = window.speechSynthesis.getVoices() || [];
   const best = voices.find(v => /id[-_]id/i.test(v.lang)) || voices.find(v => /^id/i.test(v.lang)) || voices[0] || null;
   if (!voices.length) {
-    return { supported: true, voices, best: null, text: "TTS terdeteksi tapi 0 suara tersedia di OS/browser. Di Arch Linux/Chromebook, pasang speech-dispatcher + espeak-ng lalu restart browser." };
+    return { supported: true, voices, best: null, text: "Utama: Google Translate TTS (aktif, suara natural RAM-only). Cadangan browser: 0 suara lokal terdeteksi." };
   }
   const idHint = /id/i.test(best.lang) ? `suara Indonesia: ${best.name}` : `belum ada suara id-ID, memakai: ${best.name} (${best.lang})`;
   return { supported: true, voices, best, text: `Aktif · ${voices.length} suara tersedia (${idHint}).` };
@@ -4805,10 +4805,82 @@ function _updateVoiceModeUI() {
     });
   }
 }
+let _activeTtsAudio = null;
+let _ttsRunId = 0;
+function _splitSpeechChunks(text, maxLen = 175) {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean) return [];
+  const sentences = clean.match(/[^.!?]+[.!?]*|[^.!?]+$/g) || [clean];
+  const chunks = [];
+  let buf = "";
+  for (const s of sentences) {
+    const part = s.trim();
+    if (!part) continue;
+    if ((buf + " " + part).trim().length <= maxLen) {
+      buf = (buf + " " + part).trim();
+    } else {
+      if (buf) chunks.push(buf);
+      if (part.length <= maxLen) {
+        buf = part;
+      } else {
+        const words = part.split(" ");
+        buf = "";
+        for (const w of words) {
+          if ((buf + " " + w).trim().length <= maxLen) {
+            buf = (buf + " " + w).trim();
+          } else {
+            if (buf) chunks.push(buf);
+            buf = w.slice(0, maxLen);
+          }
+        }
+      }
+    }
+  }
+  if (buf) chunks.push(buf);
+  return chunks.slice(0, 12);
+}
 function _stopVoiceTTS() {
+  _ttsRunId++;
   _voiceSpeaking = false;
+  if (_activeTtsAudio) {
+    try { _activeTtsAudio.pause(); _activeTtsAudio.src = ""; } catch {}
+    _activeTtsAudio = null;
+  }
   try { if ("speechSynthesis" in window) window.speechSynthesis.cancel(); } catch {}
   if (micBtn) micBtn.classList.remove("speaking");
+}
+function _playGoogleTts(spokenText, onDone, onFail) {
+  const chunks = _splitSpeechChunks(spokenText, 175);
+  if (!chunks.length) { if (onDone) onDone(); return; }
+  const runId = ++_ttsRunId;
+  let i = 0;
+  const playNext = () => {
+    if (runId !== _ttsRunId) return;
+    if (i >= chunks.length) {
+      _activeTtsAudio = null;
+      if (onDone) onDone();
+      return;
+    }
+    const url = `/api/tts?tl=id&q=${encodeURIComponent(chunks[i++])}`;
+    const audio = new Audio(url);
+    _activeTtsAudio = audio;
+    audio.volume = Math.max(0, Math.min(1, (Number(voiceConfig.volume) || 0) / 100));
+    audio.onended = playNext;
+    audio.onerror = () => {
+      if (runId !== _ttsRunId) return;
+      _activeTtsAudio = null;
+      if (onFail) onFail();
+    };
+    const p = audio.play();
+    if (p && typeof p.catch === "function") {
+      p.catch(() => {
+        if (runId !== _ttsRunId) return;
+        _activeTtsAudio = null;
+        if (onFail) onFail();
+      });
+    }
+  };
+  playNext();
 }
 function _stopVoiceAll(cancelLoop = true) {
   _clearVoiceRetry();
@@ -4833,45 +4905,26 @@ function _cleanForSpeech(md) {
     .trim()
     .slice(0, 1400);
 }
-function _speakVoiceLoopReply(replyMd) {
-  if (!_voiceLoopActive || voiceMode !== "two-way") return;
+function _speakBrowserFallback(spoken, onFinish) {
   if (!("speechSynthesis" in window)) {
-    statusLine.textContent = "Browser tidak mendukung pembaca suara (TTS).";
-    _voiceLoopActive = false;
-    _updateVoiceModeUI();
+    statusLine.textContent = "Suara gagal (Google TTS offline & browser TTS tidak tersedia).";
+    _voiceSpeaking = false; _voiceLoopActive = false; _updateVoiceModeUI();
     return;
   }
-  const spoken = _cleanForSpeech(replyMd);
-  if (!spoken) {
-    if (_voiceLoopActive && !isSending) setTimeout(() => { if (_voiceLoopActive) _startVoiceCapture(); }, 450);
+  const info = _inspectBrowserTts();
+  if (!info.voices.length) {
+    statusLine.textContent = "Google TTS gagal & 0 suara TTS lokal tersedia.";
+    _voiceSpeaking = false; _voiceLoopActive = false; _updateVoiceModeUI();
     return;
   }
   try {
     window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(spoken);
-    const info = _inspectBrowserTts();
-    if (!info.voices.length) {
-      statusLine.textContent = "Tidak ada suara TTS di browser/OS — cek Pengaturan → Suara & Mikrofon.";
-      _voiceLoopActive = false;
-      _updateVoiceModeUI();
-      return;
-    }
     u.lang = info.best ? info.best.lang : "id-ID";
     u.rate = 1.04;
     u.volume = Math.max(0, Math.min(1, (Number(voiceConfig.volume) || 0) / 100));
     if (info.best) u.voice = info.best;
-    _voiceSpeaking = true;
-    if (micBtn) { micBtn.classList.add("speaking"); micBtn.title = "Sedang membacakan... klik untuk berhenti"; }
-    statusLine.textContent = `Membacakan jawaban (vol ${voiceConfig.volume}%)... klik mic untuk berhenti`;
-    u.onend = () => {
-      _voiceSpeaking = false;
-      if (micBtn) micBtn.classList.remove("speaking");
-      _updateVoiceModeUI();
-      if (_voiceLoopActive && voiceMode === "two-way" && !isSending) {
-        _armVoiceIdleTimer();
-        _voiceRetryTimer = setTimeout(() => { if (_voiceLoopActive && !isSending) _startVoiceCapture(); }, 400);
-      }
-    };
+    u.onend = onFinish;
     u.onerror = () => {
       _voiceSpeaking = false;
       if (micBtn) micBtn.classList.remove("speaking");
@@ -4883,6 +4936,35 @@ function _speakVoiceLoopReply(replyMd) {
     _voiceSpeaking = false;
     _updateVoiceModeUI();
   }
+}
+function _speakVoiceLoopReply(replyMd) {
+  if (!_voiceLoopActive || voiceMode !== "two-way") return;
+  const spoken = _cleanForSpeech(replyMd);
+  if (!spoken) {
+    if (_voiceLoopActive && !isSending) setTimeout(() => { if (_voiceLoopActive) _startVoiceCapture(); }, 450);
+    return;
+  }
+  const finish = () => {
+    _voiceSpeaking = false;
+    if (micBtn) micBtn.classList.remove("speaking");
+    _updateVoiceModeUI();
+    if (_voiceLoopActive && voiceMode === "two-way" && !isSending) {
+      _armVoiceIdleTimer();
+      _voiceRetryTimer = setTimeout(() => { if (_voiceLoopActive && !isSending) _startVoiceCapture(); }, 400);
+    }
+  };
+  _voiceSpeaking = true;
+  if (micBtn) { micBtn.classList.add("speaking"); micBtn.title = "Sedang membacakan... klik untuk berhenti"; }
+  statusLine.textContent = `Membacakan jawaban · Google TTS (vol ${voiceConfig.volume}%)... klik mic untuk berhenti`;
+  _playGoogleTts(
+    spoken,
+    finish,
+    () => {
+      if (!_voiceLoopActive) return;
+      statusLine.textContent = "Google TTS tidak terjangkau, beralih ke TTS browser...";
+      _speakBrowserFallback(spoken, finish);
+    }
+  );
 }
 function _handleVoiceTranscript(txt) {
   const clean = String(txt || "").trim();
@@ -6989,22 +7071,29 @@ document.addEventListener("keydown", (e) => {
   if (testBtn) {
     testBtn.onclick = () => {
       const info = _inspectBrowserTts();
-      if (vt) vt.textContent = info.text;
-      if (!info.voices.length) {
-        if (vm) { vm.style.color = "var(--err)"; vm.textContent = "Tidak ada suara TTS yang bisa dites."; }
-        return;
-      }
-      try {
-        window.speechSynthesis.cancel();
-        const u = new SpeechSynthesisUtterance("Halo, tes suara AI Hub Lokal berhasil.");
-        u.lang = info.best ? info.best.lang : "id-ID";
-        u.volume = Math.max(0, Math.min(1, (Number(voiceConfig.volume) || 0) / 100));
-        if (info.best) u.voice = info.best;
-        window.speechSynthesis.speak(u);
-        if (vm) { vm.style.color = "var(--ok)"; vm.textContent = `Memutar tes suara (volume ${voiceConfig.volume}%).`; }
-      } catch (e) {
-        if (vm) { vm.style.color = "var(--err)"; vm.textContent = "Gagal tes suara: " + e.message; }
-      }
+      if (vt) vt.textContent = "Utama: Google Translate TTS (suara natural) · " + info.text;
+      if (vm) { vm.style.color = "var(--ok)"; vm.textContent = `Memutar tes Google Translate TTS (volume ${voiceConfig.volume}%)...`; }
+      _stopVoiceTTS();
+      _playGoogleTts(
+        "Halo, tes suara AI Hub Lokal berhasil. Suara ini memakai Google Translate.",
+        () => { if (vm) { vm.style.color = "var(--ok)"; vm.textContent = "Tes suara Google Translate selesai."; } },
+        () => {
+          if (!info.voices.length) {
+            if (vm) { vm.style.color = "var(--err)"; vm.textContent = "Google TTS gagal & tidak ada suara cadangan lokal."; }
+            return;
+          }
+          if (vm) { vm.style.color = "var(--muted)"; vm.textContent = "Google TTS gagal, mencoba cadangan TTS browser..."; }
+          try {
+            const u = new SpeechSynthesisUtterance("Halo, ini suara cadangan browser.");
+            u.lang = info.best ? info.best.lang : "id-ID";
+            u.volume = Math.max(0, Math.min(1, (Number(voiceConfig.volume) || 0) / 100));
+            if (info.best) u.voice = info.best;
+            window.speechSynthesis.speak(u);
+          } catch (e) {
+            if (vm) { vm.style.color = "var(--err)"; vm.textContent = "Gagal tes suara: " + e.message; }
+          }
+        }
+      );
     };
   }
   if (saveBtn) {
@@ -7467,6 +7556,41 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path.startswith("/api/openrouter/models"):
             force = "refresh=1" in self.path
             self._send_json(200, fetch_openrouter_models(force=force))
+        elif self.path.startswith("/api/tts"):
+            try:
+                parsed = urllib.parse.urlparse(self.path)
+                qs = urllib.parse.parse_qs(parsed.query)
+                q_text = (qs.get("q", [""])[0] or "").strip()[:200]
+                tl = (qs.get("tl", ["id"])[0] or "id").strip().lower()
+                if tl not in ("id", "en"):
+                    tl = "id"
+                if not q_text:
+                    self._send_json(400, {"error": "Teks kosong."})
+                    return
+                tts_url = (
+                    "https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob"
+                    f"&tl={urllib.parse.quote(tl)}&q={urllib.parse.quote(q_text)}"
+                )
+                req = urllib.request.Request(
+                    tts_url,
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+                        "Referer": "https://translate.google.com/",
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    audio_bytes = resp.read(512 * 1024)
+                if not audio_bytes:
+                    self._send_json(502, {"error": "Audio TTS kosong."})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/mpeg")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(audio_bytes)))
+                self.end_headers()
+                self.wfile.write(audio_bytes)
+            except Exception as e:
+                self._send_json(502, {"error": f"Google TTS gagal: {e}"})
         elif self.path == "/api/sessions":
             self._send_json(200, SESSION_STORE)
         else:
