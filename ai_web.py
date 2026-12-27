@@ -4930,8 +4930,13 @@ function _playGoogleTts(spokenText, onDone, onFail) {
   };
   playNext();
 }
+let _voiceSendTimer = null;
+function _clearVoiceSendTimer() {
+  if (_voiceSendTimer) { clearTimeout(_voiceSendTimer); _voiceSendTimer = null; }
+}
 function _stopVoiceAll(cancelLoop = true) {
   _clearVoiceRetry();
+  _clearVoiceSendTimer();
   if (cancelLoop) { _voiceLoopActive = false; _voiceLoopIdleDeadline = 0; }
   _stopVoiceTTS();
   if (_srRec) { try { _srRec.stop(); } catch {} _srRec = null; }
@@ -5125,21 +5130,60 @@ function _startVoiceCapture() {
       const rec = new SR();
       _srRec = rec;
       rec.lang = "id-ID";
-      rec.interimResults = false;
+      rec.continuous = true;
+      rec.interimResults = true;
       rec.maxAlternatives = 1;
       let gotResult = false;
+      const baseText = (voiceMode === "one-way" ? inputEl.value : "").trim();
+      let finalBuf = "";
+      let interimBuf = "";
+      let manualSendTriggered = false;
+      const _syncLiveInput = () => {
+        const joined = [baseText, finalBuf, interimBuf].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+        inputEl.value = joined;
+        inputEl.dispatchEvent(new Event("input"));
+        inputEl.scrollTop = inputEl.scrollHeight;
+        return joined;
+      };
       rec.onstart = () => {
+        _clearVoiceSendTimer();
         _setMicRecording(true);
         statusLine.textContent = voiceMode === "two-way"
-          ? "Voice Loop mendengarkan... klik mic untuk berhenti"
-          : "Mendengarkan... klik mic untuk berhenti";
+          ? "Voice Loop mendengarkan... (jeda 2 dtk untuk kirim otomatis)"
+          : "Mendengarkan... klik mic lagi untuk berhenti";
       };
       rec.onresult = (ev) => {
+        interimBuf = "";
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const t = (ev.results[i][0] && ev.results[i][0].transcript) || "";
+          if (ev.results[i].isFinal) {
+            finalBuf = (finalBuf + " " + t).trim();
+          } else {
+            interimBuf = (interimBuf + " " + t).trim();
+          }
+        }
+        const live = _syncLiveInput();
+        if (!live) return;
         gotResult = true;
-        const txt = Array.from(ev.results).map(r => r[0] && r[0].transcript || "").join(" ").trim();
-        _handleVoiceTranscript(txt);
+        if (voiceMode === "two-way" && _voiceLoopActive && !isSending) {
+          _armVoiceIdleTimer();
+          _clearVoiceSendTimer();
+          statusLine.textContent = "Mendengarkan... (berhenti bicara 2 dtk untuk kirim otomatis)";
+          _voiceSendTimer = setTimeout(() => {
+            _voiceSendTimer = null;
+            if (!_voiceLoopActive || voiceMode !== "two-way" || isSending) return;
+            const committed = [finalBuf, interimBuf].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+            if (!committed) return;
+            manualSendTriggered = true;
+            inputEl.value = committed;
+            try { rec.stop(); } catch {}
+            statusLine.textContent = "Mengirim pesan suara...";
+            setTimeout(() => { if (!isSending && inputEl.value.trim()) send(); }, 80);
+          }, 2000);
+        }
       };
       rec.onerror = (ev) => {
+        _clearVoiceSendTimer();
         _srRec = null;
         _setMicRecording(false);
         if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
@@ -5160,16 +5204,43 @@ function _startVoiceCapture() {
               statusLine.textContent = `Voice Loop berhenti (hening selama ${voiceConfig.idleTimeoutSec} dtk).`;
             }
           } else {
-            statusLine.textContent = "Tidak ada suara terdeteksi.";
+            statusLine.textContent = gotResult ? "Suara dikonversi ke teks" : "Tidak ada suara terdeteksi.";
           }
+        } else if (ev.error === "aborted") {
+          if (voiceMode === "one-way" && gotResult) statusLine.textContent = "Suara dikonversi ke teks";
         } else {
           _startFallbackRecorder();
         }
       };
       rec.onend = () => {
+        _clearVoiceSendTimer();
         _srRec = null;
         _setMicRecording(false);
-        if (!gotResult && statusLine.textContent.includes("Mendengarkan")) statusLine.textContent = "Siap";
+        if (manualSendTriggered) return;
+        const committed = _syncLiveInput();
+        if (voiceMode === "two-way" && _voiceLoopActive && !isSending) {
+          if (committed) {
+            inputEl.value = committed;
+            statusLine.textContent = "Mengirim pesan suara...";
+            setTimeout(() => { if (!isSending && inputEl.value.trim()) send(); }, 100);
+          } else {
+            const rem = _voiceLoopIdleDeadline - Date.now();
+            if (rem > 500) {
+              _clearVoiceRetry();
+              _voiceRetryTimer = setTimeout(() => { if (_voiceLoopActive && !isSending) _startVoiceCapture(); }, 300);
+            } else {
+              _voiceLoopActive = false;
+              _updateVoiceModeUI();
+              statusLine.textContent = `Voice Loop berhenti (hening selama ${voiceConfig.idleTimeoutSec} dtk).`;
+            }
+          }
+          return;
+        }
+        if (gotResult) {
+          statusLine.textContent = "Suara dikonversi ke teks";
+        } else if (statusLine.textContent.includes("Mendengarkan")) {
+          statusLine.textContent = "Siap";
+        }
       };
       rec.start();
       return;
@@ -6030,7 +6101,7 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
         instructionsEnabled: true,
         instructions: [
           ...(Array.isArray(personalState.instructions) ? personalState.instructions : []),
-          "Mode Voice 2 Arah aktif: jawab singkat, padat, jelas, dan langsung ke inti dengan kalimat utuh yang mengalir natural saat didengar. Hindari basa-basi, pengulangan, dan daftar bertele-tele. Jika topik memang tidak bisa diringkas tanpa mengurangi kejelasan atau akurasi, tetap jelaskan secukupnya.",
+          "Mode Voice 2 Arah aktif: (1) jawab singkat, padat, jelas, dan langsung ke inti dengan kalimat utuh yang mengalir natural saat didengar — hindari basa-basi, pengulangan, dan daftar bertele-tele; jika topik memang tidak bisa diringkas tanpa mengurangi kejelasan atau akurasi, tetap jelaskan secukupnya. (2) Input pengguna berasal dari suara (STT) sehingga mungkin ada kepeleset kata atau salah transkripsi fonetik — pahami dan koreksi otomatis maksud katanya sesuai konteks tanpa menegur ejaan, dan tanyakan konfirmasi singkat hanya jika maknanya benar-benar ambigu.",
         ],
       }
     : personalState;
