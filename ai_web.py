@@ -2301,14 +2301,7 @@ HTML_PAGE = r"""<!doctype html>
   }
   .mic-btn:hover { background: var(--surface-hover); color: var(--text); }
   .mic-btn svg { width: 18px; height: 18px; }
-  .mic-wrap { position: relative; display: inline-flex; align-items: center; gap: 0; flex-shrink: 0; }
-  .mic-mode-btn {
-    width: 18px; height: 30px; border: none; border-radius: 8px; background: transparent;
-    color: var(--muted); cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
-    font-size: 10px; padding: 0; margin-left: -3px; transition: background .15s, color .15s;
-  }
-  .mic-mode-btn:hover { background: var(--surface-hover); color: var(--text); }
-  .mic-mode-btn.loop-on { color: var(--accent); }
+  .mic-wrap { position: relative; display: inline-flex; align-items: center; flex-shrink: 0; }
   .mic-btn.loop-on { color: var(--accent); }
   .mic-btn.speaking {
     color: var(--accent-ink); background: var(--accent);
@@ -2318,10 +2311,37 @@ HTML_PAGE = r"""<!doctype html>
     color: #fff; background: #d9534f;
     animation: micPulse 1.1s infinite ease-in-out;
   }
-  #voiceModeMenu { min-width: 215px; right: 0; left: auto; bottom: calc(100% + 10px); }
+  #voiceModeMenu { min-width: 230px; right: 0; left: auto; bottom: calc(100% + 10px); padding: 6px; }
+  #voiceModeMenu .dd-item {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+    padding: 8px 10px; border-radius: 9px; width: 100%;
+  }
+  #voiceModeMenu .dd-sub { font-size: 11px; color: var(--muted); font-weight: 400; line-height: 1.3; }
+  #voiceModeMenu .dd-item.active .dd-sub { color: var(--muted); }
   @media (max-width: 640px) {
     #voiceModeMenu { position: fixed; left: 12px; right: 12px; bottom: 84px; min-width: 0; width: auto; z-index: 80; }
   }
+  .sk-dd-wrap { position: relative; width: 100%; }
+  .sk-dd-btn {
+    width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 10px; padding: 8px 10px; font: inherit; font-size: 12.5px; cursor: pointer;
+    text-align: left; transition: border-color .15s, background .15s;
+  }
+  .sk-dd-btn:hover { background: var(--surface-hover); border-color: var(--muted); }
+  .sk-dd-btn .chev { color: var(--muted); font-size: 11px; flex-shrink: 0; }
+  .sk-dd-menu {
+    position: absolute; top: calc(100% + 4px); left: 0; right: 0; bottom: auto;
+    min-width: 0; width: 100%; z-index: 90; padding: 5px; max-height: 230px; overflow-y: auto;
+  }
+  .sk-dd-menu .dd-item { width: 100%; padding: 7px 10px; border-radius: 8px; font-size: 12.5px; }
+  .btn-danger-ghost {
+    background: transparent; color: var(--err); border: 1px solid var(--err);
+    border-radius: 9px; padding: 6px 12px; font: inherit; font-size: 12.5px; cursor: pointer;
+    transition: background .15s;
+  }
+  .btn-danger-ghost:hover { background: var(--err-soft); }
+  #skillsFormView .set-textarea { min-height: 220px; }
   @keyframes micPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .75; transform: scale(1.06); } }
   .menu-toggle-pill {
     margin-left: auto; font-size: 10.5px; font-weight: 700;
@@ -2845,16 +2865,15 @@ HTML_PAGE = r"""<!doctype html>
             <option value="OpenRouter">OpenRouter</option>
           </select>
           <div class="mic-wrap" id="micWrap">
-            <button type="button" class="mic-btn" id="micBtn" title="Input suara — 1 Arah (Dikte)" aria-label="Input suara">
+            <button type="button" class="mic-btn" id="micBtn" title="Pilih mode suara" aria-label="Input suara" aria-haspopup="menu" aria-expanded="false">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="21"/><line x1="8" y1="21" x2="16" y2="21"/></svg>
             </button>
-            <button type="button" class="mic-mode-btn" id="voiceModeBtn" title="Pilih mode suara (1 Arah / 2 Arah)" aria-haspopup="menu" aria-expanded="false">▾</button>
             <div class="dd-menu" id="voiceModeMenu" role="menu">
-              <button type="button" class="dd-opt active" data-vmode="one-way" role="menuitem">
+              <button type="button" class="dd-item active" data-vmode="one-way" role="menuitem">
                 <span>1 Arah (Dikte)</span>
                 <span class="dd-sub">Rekam → masuk ke kotak teks</span>
               </button>
-              <button type="button" class="dd-opt" data-vmode="two-way" role="menuitem">
+              <button type="button" class="dd-item" data-vmode="two-way" role="menuitem">
                 <span>2 Arah (Voice Loop)</span>
                 <span class="dd-sub">Bicara → auto-kirim → dibacakan → dengar lagi</span>
               </button>
@@ -2910,46 +2929,71 @@ HTML_PAGE = r"""<!doctype html>
   <div class="modal-backdrop" id="skillsModal" aria-hidden="true">
     <div class="modal" style="width:min(680px,100%)" role="dialog" aria-labelledby="skillsModalTitle">
       <div class="modal-head">
-        <h2 id="skillsModalTitle">Skills &amp; Perintah Berulang</h2>
-        <button class="mini-btn" id="closeSkillsBtn">Tutup</button>
-      </div>
-      <div class="set-card" style="margin-bottom:12px">
-        <div class="set-card-title" id="skillFormTitle">+ Tambah Skill Baru</div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-top:8px">
-          <input id="skCmd" class="focus-input" style="margin:0" placeholder="perintah (cth: riset-mingguan)">
-          <input id="skName" class="focus-input" style="margin:0" placeholder="Nama tampilan">
-          <input id="skFocus" class="focus-input" style="margin:0" placeholder="Fokus (cth: auto / ekonomi)">
-          <select id="skRoute" class="route" style="margin:0;border-radius:10px;padding:7px 9px">
-            <option value="">Route: ikut saat ini</option>
-            <option value="chat">Auto (Cepat)</option>
-            <option value="code">Code (Kualitas)</option>
-            <option value="Gemini">Gemini</option>
-            <option value="Groq">Groq</option>
-            <option value="Zai">Z.ai</option>
-            <option value="NVIDIA">NVIDIA</option>
-            <option value="OpenRouter">OpenRouter</option>
-          </select>
-          <select id="skCategory" class="route" style="margin:0;border-radius:10px;padding:7px 9px">
-            <option value="">Kategori: Otomatis</option>
-            <option value="core">Inti &amp; Konteks</option>
-            <option value="research">Riset &amp; Informasi</option>
-            <option value="coding">Pemrograman</option>
-            <option value="custom">Kustom / Tambahan</option>
-          </select>
+        <div style="display:flex;align-items:center;gap:8px">
+          <button type="button" class="mini-btn" id="skBackBtn" style="display:none">‹ Kembali</button>
+          <h2 id="skillsModalTitle">Skills &amp; Perintah Berulang</h2>
         </div>
-        <textarea id="skPrompt" class="set-textarea" placeholder="Template prompt... gunakan {{input}} untuk teks tambahan setelah /perintah."></textarea>
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap">
-          <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--text);cursor:pointer">
-            <input type="checkbox" id="skUseWeb"> Aktifkan pencarian Web otomatis
-          </label>
-          <div style="display:flex;gap:6px">
-            <button type="button" class="mini-btn" id="skCancelEditBtn" style="display:none">Batal edit</button>
-            <button type="button" class="btn-primary" style="padding:6px 14px;font-size:12.5px" id="skSaveBtn">Simpan Skill</button>
+        <div style="display:flex;align-items:center;gap:6px">
+          <button type="button" class="btn-primary" style="padding:5px 12px;font-size:12px" id="skOpenAddBtn">+ Tambah Skill</button>
+          <button type="button" class="mini-btn" id="closeSkillsBtn">Tutup</button>
+        </div>
+      </div>
+
+      <div id="skillsListView">
+        <div id="skillsListWrap"></div>
+        <p class="modal-note">Ketik <code>/</code> di kotak pesan untuk memilih skill cepat, atau langsung ketik <code>/perintah topik kamu</code>. Skill ikut tersimpan di cadangan <strong>Impor &amp; Ekspor Ingatan</strong>.</p>
+      </div>
+
+      <div id="skillsFormView" style="display:none">
+        <div class="set-card" style="margin-bottom:4px">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:9px;margin-top:4px">
+            <input id="skCmd" class="focus-input" style="margin:0" placeholder="perintah (cth: riset-mingguan)">
+            <input id="skName" class="focus-input" style="margin:0" placeholder="Nama tampilan">
+            <input id="skFocus" class="focus-input" style="margin:0" placeholder="Fokus (cth: auto / ekonomi)">
+            <input type="hidden" id="skRoute" value="">
+            <div class="sk-dd-wrap" id="skRouteDd">
+              <button type="button" class="sk-dd-btn" id="skRouteBtn" aria-haspopup="menu" aria-expanded="false">
+                <span id="skRouteLabel">Route: ikut saat ini</span><span class="chev">▾</span>
+              </button>
+              <div class="dd-menu sk-dd-menu" id="skRouteMenu" role="menu">
+                <button type="button" class="dd-item active" data-val="">Route: ikut saat ini</button>
+                <button type="button" class="dd-item" data-val="chat">Auto (Cepat)</button>
+                <button type="button" class="dd-item" data-val="code">Code (Kualitas)</button>
+                <button type="button" class="dd-item" data-val="Gemini">Gemini</button>
+                <button type="button" class="dd-item" data-val="Groq">Groq</button>
+                <button type="button" class="dd-item" data-val="Zai">Z.ai</button>
+                <button type="button" class="dd-item" data-val="NVIDIA">NVIDIA</button>
+                <button type="button" class="dd-item" data-val="OpenRouter">OpenRouter</button>
+              </div>
+            </div>
+            <input type="hidden" id="skCategory" value="">
+            <div class="sk-dd-wrap" id="skCategoryDd">
+              <button type="button" class="sk-dd-btn" id="skCategoryBtn" aria-haspopup="menu" aria-expanded="false">
+                <span id="skCategoryLabel">Kategori: Otomatis</span><span class="chev">▾</span>
+              </button>
+              <div class="dd-menu sk-dd-menu" id="skCategoryMenu" role="menu">
+                <button type="button" class="dd-item active" data-val="">Kategori: Otomatis</button>
+                <button type="button" class="dd-item" data-val="core">Inti &amp; Konteks</button>
+                <button type="button" class="dd-item" data-val="research">Riset &amp; Informasi</button>
+                <button type="button" class="dd-item" data-val="coding">Pemrograman</button>
+                <button type="button" class="dd-item" data-val="custom">Kustom / Tambahan</button>
+              </div>
+            </div>
+          </div>
+          <textarea id="skPrompt" class="set-textarea" style="margin-top:10px" placeholder="Template prompt... gunakan {{input}} untuk teks tambahan setelah /perintah."></textarea>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap">
+            <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--text);cursor:pointer">
+              <input type="checkbox" id="skUseWeb"> Aktifkan pencarian Web otomatis
+            </label>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+              <button type="button" class="btn-danger-ghost" id="skDeleteBtn" style="display:none">Hapus</button>
+              <button type="button" class="mini-btn" id="skResetBtn" style="display:none">Reset</button>
+              <button type="button" class="mini-btn" id="skCancelEditBtn">Batal</button>
+              <button type="button" class="btn-primary" style="padding:6px 14px;font-size:12.5px" id="skSaveBtn">Simpan Skill</button>
+            </div>
           </div>
         </div>
       </div>
-      <div id="skillsListWrap"></div>
-      <p class="modal-note">Ketik <code>/</code> di kotak pesan untuk memilih skill cepat, atau langsung ketik <code>/perintah topik kamu</code>. Skill ikut tersimpan di cadangan <strong>Impor &amp; Ekspor Ingatan</strong>.</p>
     </div>
   </div>
 
@@ -4646,7 +4690,6 @@ if (webChipOff) {
 // Dual-mode Voice Input + Dropdown (1 Arah Dikte / 2 Arah Voice Loop TTS)
 const micBtn = document.getElementById("micBtn");
 const micWrap = document.getElementById("micWrap");
-const voiceModeBtn = document.getElementById("voiceModeBtn");
 const voiceModeMenu = document.getElementById("voiceModeMenu");
 let voiceMode = "one-way"; // default: 1 arah
 let _voiceLoopActive = false;
@@ -4655,19 +4698,18 @@ let _srRec = null, _mediaRec = null, _mediaStream = null, _audioChunks = [], _mi
 
 function _closeVoiceModeMenu() {
   if (voiceModeMenu) voiceModeMenu.classList.remove("open");
-  if (voiceModeBtn) voiceModeBtn.setAttribute("aria-expanded", "false");
+  if (micBtn) micBtn.setAttribute("aria-expanded", "false");
 }
 function _updateVoiceModeUI() {
   const isTwo = voiceMode === "two-way";
-  if (voiceModeBtn) voiceModeBtn.classList.toggle("loop-on", isTwo);
   if (micBtn) {
     micBtn.classList.toggle("loop-on", isTwo && !_micActive && !_voiceSpeaking);
     if (!_micActive && !_voiceSpeaking) {
-      micBtn.title = isTwo ? "Voice Loop 2 Arah — klik untuk mulai percakapan" : "Input suara — 1 Arah (Dikte)";
+      micBtn.title = isTwo ? "Pilih mode suara (terakhir: 2 Arah Voice Loop)" : "Pilih mode suara (default: 1 Arah Dikte)";
     }
   }
   if (voiceModeMenu) {
-    voiceModeMenu.querySelectorAll(".dd-opt").forEach(el => {
+    voiceModeMenu.querySelectorAll(".dd-item").forEach(el => {
       el.classList.toggle("active", el.getAttribute("data-vmode") === voiceMode);
     });
   }
@@ -4760,24 +4802,15 @@ function _handleVoiceTranscript(txt) {
     statusLine.textContent = "Suara dikonversi ke teks";
   }
 }
-if (voiceModeBtn && voiceModeMenu) {
-  voiceModeBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    const willOpen = !voiceModeMenu.classList.contains("open");
-    _closeVoiceModeMenu();
-    if (willOpen) {
-      voiceModeMenu.classList.add("open");
-      voiceModeBtn.setAttribute("aria-expanded", "true");
-    }
-  });
-  voiceModeMenu.querySelectorAll(".dd-opt").forEach(el => {
+if (voiceModeMenu) {
+  voiceModeMenu.querySelectorAll(".dd-item").forEach(el => {
     el.addEventListener("click", () => {
       const next = el.getAttribute("data-vmode") === "two-way" ? "two-way" : "one-way";
       voiceMode = next;
       _closeVoiceModeMenu();
-      if (voiceMode === "one-way") _stopVoiceAll(true);
+      _voiceLoopActive = (voiceMode === "two-way");
       _updateVoiceModeUI();
-      statusLine.textContent = voiceMode === "two-way" ? "Mode suara: 2 Arah (Voice Loop)" : "Mode suara: 1 Arah (Dikte)";
+      _startVoiceCapture();
     });
   });
   document.addEventListener("pointerdown", (e) => {
@@ -4897,15 +4930,23 @@ function _startVoiceCapture() {
   _startFallbackRecorder();
 }
 if (micBtn) {
-  micBtn.addEventListener("click", () => {
-    _closeVoiceModeMenu();
+  micBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
     if (_micActive || _voiceSpeaking) {
+      _closeVoiceModeMenu();
       _stopVoiceAll(true);
       statusLine.textContent = "Suara dihentikan";
       return;
     }
-    if (voiceMode === "two-way") _voiceLoopActive = true;
-    _startVoiceCapture();
+    if (voiceModeMenu) {
+      const willOpen = !voiceModeMenu.classList.contains("open");
+      _closeVoiceModeMenu();
+      if (willOpen) {
+        _updateVoiceModeUI();
+        voiceModeMenu.classList.add("open");
+        micBtn.setAttribute("aria-expanded", "true");
+      }
+    }
   });
 }
 function renderAgentTrace(steps) {
@@ -6238,9 +6279,14 @@ if (_origRenderTabs) {
 setInterval(updateCollectionBadge, 2500);
 
 const skillsModal = document.getElementById("skillsModal");
+const skillsModalTitle = document.getElementById("skillsModalTitle");
+const skillsListView = document.getElementById("skillsListView");
+const skillsFormView = document.getElementById("skillsFormView");
 const skillsListWrap = document.getElementById("skillsListWrap");
 const skillsCountEl = document.getElementById("skillsCount");
 const slashPop = document.getElementById("slashPop");
+const skBackBtn = document.getElementById("skBackBtn");
+const skOpenAddBtn = document.getElementById("skOpenAddBtn");
 const skCmdEl = document.getElementById("skCmd");
 const skNameEl = document.getElementById("skName");
 const skFocusEl = document.getElementById("skFocus");
@@ -6248,17 +6294,81 @@ const skRouteEl = document.getElementById("skRoute");
 const skCategoryEl = document.getElementById("skCategory");
 const skPromptEl = document.getElementById("skPrompt");
 const skUseWebEl = document.getElementById("skUseWeb");
-const skillFormTitle = document.getElementById("skillFormTitle");
+const skDeleteBtn = document.getElementById("skDeleteBtn");
+const skResetBtn = document.getElementById("skResetBtn");
 const skCancelEditBtn = document.getElementById("skCancelEditBtn");
+const skSaveBtn = document.getElementById("skSaveBtn");
 
+function _closeAllSkillDropdowns() {
+  document.querySelectorAll(".sk-dd-menu.open").forEach(m => m.classList.remove("open"));
+  document.querySelectorAll(".sk-dd-btn[aria-expanded='true']").forEach(b => b.setAttribute("aria-expanded", "false"));
+}
+function _setupSkillDropdown(wrapId, btnId, menuId, labelId, hiddenEl) {
+  const wrap = document.getElementById(wrapId);
+  const btn = document.getElementById(btnId);
+  const menu = document.getElementById(menuId);
+  const lbl = document.getElementById(labelId);
+  if (!wrap || !btn || !menu || !lbl || !hiddenEl) return () => {};
+  const sync = (val) => {
+    const v = String(val || "");
+    hiddenEl.value = v;
+    let found = null;
+    menu.querySelectorAll(".dd-item").forEach(it => {
+      const match = (it.getAttribute("data-val") || "") === v;
+      it.classList.toggle("active", match);
+      if (match) found = it.textContent;
+    });
+    lbl.textContent = found || menu.querySelector(".dd-item")?.textContent || "";
+  };
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const willOpen = !menu.classList.contains("open");
+    _closeAllSkillDropdowns();
+    if (willOpen) { menu.classList.add("open"); btn.setAttribute("aria-expanded", "true"); }
+  });
+  menu.querySelectorAll(".dd-item").forEach(it => {
+    it.addEventListener("click", () => {
+      sync(it.getAttribute("data-val") || "");
+      _closeAllSkillDropdowns();
+    });
+  });
+  return sync;
+}
+const _syncSkRoute = _setupSkillDropdown("skRouteDd", "skRouteBtn", "skRouteMenu", "skRouteLabel", skRouteEl);
+const _syncSkCategory = _setupSkillDropdown("skCategoryDd", "skCategoryBtn", "skCategoryMenu", "skCategoryLabel", skCategoryEl);
+document.addEventListener("pointerdown", (e) => {
+  if (!e.target.closest(".sk-dd-wrap")) _closeAllSkillDropdowns();
+});
+
+function showSkillsView(mode, titleText) {
+  _closeAllSkillDropdowns();
+  const isForm = mode === "form";
+  if (skillsListView) skillsListView.style.display = isForm ? "none" : "block";
+  if (skillsFormView) skillsFormView.style.display = isForm ? "block" : "none";
+  if (skBackBtn) skBackBtn.style.display = isForm ? "inline-flex" : "none";
+  if (skOpenAddBtn) skOpenAddBtn.style.display = isForm ? "none" : "inline-flex";
+  if (skillsModalTitle) skillsModalTitle.textContent = titleText || (isForm ? "Tambah Skill Baru" : "Skills & Perintah Berulang");
+}
 function updateSkillsBadge() {
   if (skillsCountEl) skillsCountEl.textContent = String(skillsState.length);
 }
 function resetSkillForm() {
   editingSkillIdx = -1;
-  skillFormTitle.textContent = "+ Tambah Skill Baru";
-  skCancelEditBtn.style.display = "none";
-  skCmdEl.value = ""; skNameEl.value = ""; skFocusEl.value = ""; skRouteEl.value = ""; if (skCategoryEl) skCategoryEl.value = ""; skPromptEl.value = ""; skUseWebEl.checked = false;
+  if (skDeleteBtn) skDeleteBtn.style.display = "none";
+  if (skResetBtn) skResetBtn.style.display = "none";
+  if (skSaveBtn) skSaveBtn.textContent = "Simpan Skill";
+  skCmdEl.value = ""; skNameEl.value = ""; skFocusEl.value = "";
+  _syncSkRoute(""); _syncSkCategory("");
+  skPromptEl.value = ""; skUseWebEl.checked = false;
+}
+function _fillSkillForm(s) {
+  skCmdEl.value = s.cmd || "";
+  skNameEl.value = s.name || "";
+  skFocusEl.value = s.focus || "";
+  _syncSkRoute(s.route || "");
+  _syncSkCategory(SKILL_CAT_IDS.has(s.category) ? s.category : "");
+  skPromptEl.value = s.prompt || "";
+  skUseWebEl.checked = !!s.useWeb;
 }
 function renderSkillsList() {
   updateSkillsBadge();
@@ -6279,7 +6389,6 @@ function renderSkillsList() {
         `<div style="display:flex;gap:5px">` +
           `<button type="button" class="btn-primary" style="padding:4px 10px;font-size:11.5px" onclick="runSkill(${origIdx})">Pakai</button>` +
           `<button type="button" class="mini-btn" onclick="editSkill(${origIdx})">Edit</button>` +
-          `<button type="button" class="mini-btn" onclick="deleteSkill(${origIdx})">Hapus</button>` +
         `</div></div>` +
         (badges ? `<div class="skill-badges">${badges}</div>` : "") +
         `<div class="skill-preview">${esc(s.prompt)}</div>` +
@@ -6299,19 +6408,45 @@ window.runSkill = (idx) => {
 window.editSkill = (idx) => {
   const s = skillsState[idx]; if (!s) return;
   editingSkillIdx = idx;
-  skillFormTitle.textContent = `Edit Skill /${s.cmd}`;
-  skCancelEditBtn.style.display = "inline-flex";
-  skCmdEl.value = s.cmd; skNameEl.value = s.name; skFocusEl.value = s.focus; skRouteEl.value = s.route; if (skCategoryEl) skCategoryEl.value = SKILL_CAT_IDS.has(s.category) ? s.category : ""; skPromptEl.value = s.prompt; skUseWebEl.checked = !!s.useWeb;
+  _fillSkillForm(s);
+  if (skDeleteBtn) skDeleteBtn.style.display = "inline-flex";
+  if (skResetBtn) skResetBtn.style.display = "inline-flex";
+  if (skSaveBtn) skSaveBtn.textContent = "Simpan Perubahan";
+  showSkillsView("form", `Edit Skill /${s.cmd}`);
   skCmdEl.focus();
 };
 window.deleteSkill = (idx) => {
   const s = skillsState[idx]; if (!s) return;
   if (!confirm(`Hapus skill /${s.cmd}?`)) return;
   skillsState.splice(idx, 1);
-  if (editingSkillIdx === idx) resetSkillForm();
-  persistState(); renderSkillsList();
+  resetSkillForm(); persistState(); renderSkillsList();
+  showSkillsView("list");
 };
-document.getElementById("skSaveBtn").onclick = () => {
+if (skDeleteBtn) skDeleteBtn.onclick = () => { if (editingSkillIdx >= 0) window.deleteSkill(editingSkillIdx); };
+if (skResetBtn) skResetBtn.onclick = () => {
+  if (editingSkillIdx < 0) return;
+  const cur = skillsState[editingSkillIdx];
+  if (!cur) return;
+  const def = DEFAULT_SKILLS.find(d => d.cmd === cur.cmd);
+  _fillSkillForm(def || cur);
+  statusLine.textContent = def ? `Form /${cur.cmd} direset ke bawaan asli` : `Form /${cur.cmd} dikembalikan ke kondisi tersimpan`;
+};
+if (skOpenAddBtn) skOpenAddBtn.onclick = () => {
+  resetSkillForm();
+  showSkillsView("form", "Tambah Skill Baru");
+  skCmdEl.focus();
+};
+if (skBackBtn) skBackBtn.onclick = () => {
+  resetSkillForm();
+  renderSkillsList();
+  showSkillsView("list");
+};
+skCancelEditBtn.onclick = () => {
+  resetSkillForm();
+  renderSkillsList();
+  showSkillsView("list");
+};
+skSaveBtn.onclick = () => {
   const cmd = skCmdEl.value.trim().toLowerCase().replace(/^\/+/, "").replace(/[^a-z0-9_-]/g, "").slice(0, 32);
   const prompt = skPromptEl.value.trim();
   if (!cmd || !prompt) { alert("Isi nama perintah dan template prompt terlebih dahulu."); return; }
@@ -6331,23 +6466,27 @@ document.getElementById("skSaveBtn").onclick = () => {
     if (exist >= 0) skillsState[exist] = item; else skillsState.push(item);
   }
   resetSkillForm(); persistState(); renderSkillsList();
+  showSkillsView("list");
 };
-skCancelEditBtn.onclick = resetSkillForm;
 document.getElementById("openSkillsBtn").onclick = () => {
   if (window.innerWidth <= 720) {
     document.body.classList.remove("side-open");
     const side = document.querySelector("aside"); if (side) side.classList.add("collapsed");
   }
+  resetSkillForm();
   renderSkillsList();
+  showSkillsView("list");
   skillsModal.classList.add("open");
   skillsModal.setAttribute("aria-hidden", "false");
 };
 document.getElementById("closeSkillsBtn").onclick = () => {
+  _closeAllSkillDropdowns();
   skillsModal.classList.remove("open");
   skillsModal.setAttribute("aria-hidden", "true");
 };
 skillsModal.onclick = (e) => {
   if (e.target === skillsModal) {
+    _closeAllSkillDropdowns();
     skillsModal.classList.remove("open");
     skillsModal.setAttribute("aria-hidden", "true");
   }
