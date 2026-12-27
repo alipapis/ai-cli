@@ -3270,10 +3270,10 @@ HTML_PAGE = r"""<!doctype html>
         <div class="setting-row">
           <label for="voiceSpeedOffsetInput">Tambahan kecepatan suara (+x dari normal)</label>
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-            <input id="voiceSpeedOffsetInput" class="setting-num" type="number" min="0" max="2" step="0.5" value="0.5">
-            <span id="voiceSpeedEffective" style="font-size:12px;color:var(--muted)">+0.5x → 1.5x kecepatan asli</span>
+            <input id="voiceSpeedOffsetInput" class="setting-num" type="number" min="0" max="2" step="0.25" value="0.50">
+            <span id="voiceSpeedEffective" style="font-size:12px;color:var(--muted)">+0.50x → 1.50x kecepatan asli</span>
           </div>
-          <span class="setting-sub">0.0x = normal (1.0x asli), kelipatan 0.5x. Default: 0.5x (1.5x lebih cepat).</span>
+          <span class="setting-sub">0.00x = normal (1.00x asli), kelipatan 0.25x. Default: 0.50x (1.50x lebih cepat).</span>
         </div>
         <div class="setting-row">
           <label for="voiceVolumeRange">Volume suara AI (TTS)</label>
@@ -4747,10 +4747,10 @@ function _normalizeSpeedOffset(val) {
   const n = Number(val);
   if (!Number.isFinite(n)) return 0.5;
   const clamped = Math.max(0, Math.min(2, n));
-  return Math.round(clamped * 2) / 2;
+  return Math.round(clamped * 4) / 4;
 }
 function _getVoicePlaybackRate() {
-  return Number((1.0 + _normalizeSpeedOffset(voiceConfig.speedOffset)).toFixed(1));
+  return Number((1.0 + _normalizeSpeedOffset(voiceConfig.speedOffset)).toFixed(2));
 }
 function _formatVoiceStatusText(providerOverride) {
   const prov = providerOverride || _getVoiceProvider();
@@ -4950,8 +4950,7 @@ function _cleanForSpeech(md) {
     .replace(/[*_~>]/g, "")
     .replace(/\|/g, ", ")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 1400);
+    .trim();
 }
 function _speakBrowserFallback(spoken, onFinish) {
   if (!("speechSynthesis" in window)) {
@@ -6024,6 +6023,18 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
   const targetSessionId = session.id;
   const routeUsed = session.route;
 
+  const _isVoiceTwoWay = Boolean(_voiceLoopActive && voiceMode === "two-way");
+  const _reqPersonal = _isVoiceTwoWay
+    ? {
+        ...personalState,
+        instructionsEnabled: true,
+        instructions: [
+          ...(Array.isArray(personalState.instructions) ? personalState.instructions : []),
+          "Mode Voice 2 Arah aktif: jawab singkat, padat, jelas, dan langsung ke inti dengan kalimat utuh yang mengalir natural saat didengar. Hindari basa-basi, pengulangan, dan daftar bertele-tele. Jika topik memang tidak bisa diringkas tanpa mengurangi kejelasan atau akurasi, tetap jelaskan secukupnya.",
+        ],
+      }
+    : personalState;
+
   try {
     const res = await fetch(useAgent ? "/api/agent" : "/api/chat", {
       method: "POST",
@@ -6035,7 +6046,7 @@ async function executeChatRequest(session, displayMsg, sendContent, sendAtt, isR
         messages: session.history,
         attachments: Array.isArray(sendAtt) ? sendAtt : (sendAtt ? [sendAtt] : []),
         use_web: webEnabled && webAvailable,
-        personal: personalState,
+        personal: _reqPersonal,
         search_query: searchQuery || "",
         web_range: selectedWebRange.id,
         project: getSessionProject(session),
@@ -6155,8 +6166,8 @@ function showSettingsView(viewId) {
     voiceConfig.speedOffset = normOff;
     voiceConfig.provider = _getVoiceProvider();
     if (typeof window._syncVoiceProvider === "function") window._syncVoiceProvider(voiceConfig.provider);
-    if (vSp) vSp.value = normOff.toFixed(1);
-    if (vSpEff) vSpEff.textContent = `+${normOff.toFixed(1)}x → ${(1 + normOff).toFixed(1)}x kecepatan asli`;
+    if (vSp) vSp.value = normOff.toFixed(2);
+    if (vSpEff) vSpEff.textContent = `+${normOff.toFixed(2)}x → ${(1 + normOff).toFixed(2)}x kecepatan asli`;
     if (vr) vr.value = voiceConfig.volume;
     if (vv) vv.textContent = `${voiceConfig.volume}%`;
     if (vi) vi.value = voiceConfig.idleTimeoutSec;
@@ -7136,7 +7147,7 @@ document.addEventListener("keydown", (e) => {
   window._syncVoiceProvider = _syncVoiceProvider;
   const _updateSpeedLabel = (off) => {
     const norm = _normalizeSpeedOffset(off);
-    if (vSpEff) vSpEff.textContent = `+${norm.toFixed(1)}x → ${(1 + norm).toFixed(1)}x kecepatan asli`;
+    if (vSpEff) vSpEff.textContent = `+${norm.toFixed(2)}x → ${(1 + norm).toFixed(2)}x kecepatan asli`;
     return norm;
   };
   document.querySelectorAll("#voiceProviderMenu .dd-item").forEach(it => {
@@ -7158,7 +7169,7 @@ document.addEventListener("keydown", (e) => {
     vSp.addEventListener("input", onSpeedInput);
     vSp.addEventListener("change", () => {
       const norm = _normalizeSpeedOffset(vSp.value);
-      vSp.value = norm.toFixed(1);
+      vSp.value = norm.toFixed(2);
       onSpeedInput();
     });
   }
@@ -7236,7 +7247,7 @@ document.addEventListener("keydown", (e) => {
       voiceConfig.volume = Number.isFinite(vol) ? Math.max(0, Math.min(100, vol)) : 100;
       voiceConfig.idleTimeoutSec = Number.isFinite(sec) ? Math.max(5, Math.min(180, sec)) : 30;
       _syncVoiceProvider(prov);
-      if (vSp) vSp.value = off.toFixed(1);
+      if (vSp) vSp.value = off.toFixed(2);
       _updateSpeedLabel(off);
       if (vr) vr.value = voiceConfig.volume;
       if (vv) vv.textContent = `${voiceConfig.volume}%`;
@@ -7251,14 +7262,14 @@ document.addEventListener("keydown", (e) => {
     resetBtn.onclick = () => {
       voiceConfig = { provider: "google", speedOffset: 0.5, volume: 100, idleTimeoutSec: 30 };
       _syncVoiceProvider("google");
-      if (vSp) vSp.value = "0.5";
+      if (vSp) vSp.value = "0.50";
       _updateSpeedLabel(0.5);
       if (vr) vr.value = 100;
       if (vv) vv.textContent = "100%";
       if (vi) vi.value = 30;
       if (vt) vt.textContent = _formatVoiceStatusText("google");
       updateSettingsSummaries();
-      if (vm) { vm.style.color = "var(--ok)"; vm.textContent = "Direset ke default (Google Translate · +0.5x/1.5x · vol 100% · 30 dtk)."; }
+      if (vm) { vm.style.color = "var(--ok)"; vm.textContent = "Direset ke default (Google Translate · +0.50x/1.50x · vol 100% · 30 dtk)."; }
     };
   }
   if ("speechSynthesis" in window) {
